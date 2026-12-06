@@ -25,3 +25,5 @@ gradle :app:testDebugUnitTest
 ```
 
 See `docs/MODEL_INSTALLATION.md` for loading offline `.onnx` stem separation weights.
+
+[![Android CI](https://github.com/nova7x3z9awarrior-byte/Changer-speed/actions/workflows/android-ci.yml/badge.svg?branch=main)](https://github.com/nova7x3z9awarrior-byte/Changer-speed/actions/workflows/android-ci.yml)
