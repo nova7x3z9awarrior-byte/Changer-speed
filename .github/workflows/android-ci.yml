@@ -5,25 +5,42 @@ on:
     branches: [ main ]
   pull_request:
     branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-ci-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   kotlin_unit_tests:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
-          java-version: 17
-      - uses: android-actions/setup-android@v3
-      - name: Run Kotlin Unit Tests
-        run: ./gradlew :app:testDebugUnitTest --tests com.example.MusicSpeedUnitTest --tests com.example.ExampleUnitTest
+          java-version: '17'
+          cache: gradle
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
+        with:
+          packages: ''
+      - name: Install Android SDK packages
+        run: |
+          sdkmanager --install "platforms;android-36" "platforms;android-36-ext1" "build-tools;36.0.0" "platform-tools" "cmake;3.22.1"
+      - name: Run Kotlin unit tests
+        run: |
+          chmod +x ./gradlew
+          ./gradlew --no-daemon :app:testDebugUnitTest
 
   native_cpp_tests:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - name: Compile and Run C++17 DSP Tests
+      - uses: actions/checkout@v5
+      - name: Compile and run C++17 DSP tests
         run: |
           g++ -std=c++17 -O2 -Iapp/src/main/cpp -Iapp/src/main/cpp/third_party \
             app/src/main/cpp/tests/dsp_tests.cpp \
@@ -35,32 +52,86 @@ jobs:
   build_debug_apk:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
-          java-version: 17
-      - uses: android-actions/setup-android@v3
-      - name: Build Debug APK
-        run: ./gradlew :app:assembleDebug
-      - uses: actions/upload-artifact@v4
+          java-version: '17'
+          cache: gradle
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
         with:
-          name: app-debug-apk
+          packages: ''
+      - name: Install Android SDK packages
+        run: |
+          sdkmanager --install "platforms;android-36" "platforms;android-36-ext1" "build-tools;36.0.0" "platform-tools" "cmake;3.22.1"
+      - name: Create CI debug keystore
+        run: |
+          keytool -genkeypair -v -keystore debug.keystore -storepass android \
+            -alias androiddebugkey -keypass android \
+            -dname "CN=Android Debug,O=Android,C=US" -validity 10000 \
+            -keyalg RSA -keysize 2048
+      - name: Build debug APK
+        run: |
+          chmod +x ./gradlew
+          ./gradlew --no-daemon :app:assembleDebug
+      - name: Upload debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: music-speed-debug-apk
           path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 14
 
   build_release_apk:
     runs-on: ubuntu-latest
     if: github.ref == 'refs/heads/main'
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
-          java-version: 17
-      - uses: android-actions/setup-android@v3
-      - name: Build Release APK
-        run: ./gradlew :app:assembleRelease
-      - uses: actions/upload-artifact@v4
+          java-version: '17'
+          cache: gradle
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
         with:
-          name: app-release-apk
+          packages: ''
+      - name: Install Android SDK packages
+        run: |
+          sdkmanager --install "platforms;android-36" "platforms;android-36-ext1" "build-tools;36.0.0" "platform-tools" "cmake;3.22.1"
+      - name: Prepare release signing key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          STORE_PASSWORD_SECRET: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD_SECRET: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD_SECRET" ] && [ -n "$KEY_PASSWORD_SECRET" ]; then
+            echo "$KEYSTORE_BASE64" | base64 --decode > my-upload-key.jks
+            echo "STORE_PASSWORD=$STORE_PASSWORD_SECRET" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=$KEY_PASSWORD_SECRET" >> "$GITHUB_ENV"
+            echo "KEYSTORE_PATH=$GITHUB_WORKSPACE/my-upload-key.jks" >> "$GITHUB_ENV"
+            echo "Using repository-provided release signing key."
+          else
+            CI_STORE_PASSWORD="$(openssl rand -hex 16)"
+            CI_KEY_PASSWORD="$CI_STORE_PASSWORD"
+            keytool -genkeypair -v -keystore my-upload-key.jks \
+              -storepass "$CI_STORE_PASSWORD" -alias upload -keypass "$CI_KEY_PASSWORD" \
+              -dname "CN=CI Temporary Release,O=Build,C=US" -validity 3650 \
+              -keyalg RSA -keysize 2048
+            echo "STORE_PASSWORD=$CI_STORE_PASSWORD" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=$CI_KEY_PASSWORD" >> "$GITHUB_ENV"
+            echo "KEYSTORE_PATH=$GITHUB_WORKSPACE/my-upload-key.jks" >> "$GITHUB_ENV"
+            echo "::warning::No persistent release signing secrets were configured. This release APK is signed with an ephemeral CI key and cannot update an APK signed with another key."
+          fi
+      - name: Build release APK
+        run: |
+          chmod +x ./gradlew
+          ./gradlew --no-daemon :app:assembleRelease
+      - name: Upload release APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: music-speed-release-apk
           path: app/build/outputs/apk/release/*.apk
+          if-no-files-found: error
+          retention-days: 14
