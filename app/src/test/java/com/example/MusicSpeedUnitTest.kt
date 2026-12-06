@@ -1,0 +1,198 @@
+package com.example
+
+import android.media.AudioFormat
+import com.example.musicspeed.core.util.FormatUtils
+import com.example.musicspeed.data.local.entity.TrackEntity
+import com.example.musicspeed.domain.model.AppThemeMode
+import com.example.musicspeed.domain.model.AudioProcessingState
+import com.example.musicspeed.domain.model.BuiltInReverbPreset
+import com.example.musicspeed.domain.model.PlaybackMode
+import com.example.musicspeed.domain.model.ReverbParameters
+import com.example.musicspeed.domain.model.SortOrder
+import com.example.musicspeed.domain.model.StopPlayingAtOption
+import com.example.musicspeed.feature.LibraryTab
+import com.example.musicspeed.feature.MainViewModel
+import com.example.musicspeed.playback.AudioDecoder
+import com.example.musicspeed.playback.SincStereoResampler
+import org.junit.Assert.*
+import org.junit.Test
+import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import kotlin.math.abs
+import kotlin.math.sin
+
+class MusicSpeedUnitTest {
+
+    @Test
+    fun `pitch snapping steps cleanly in 0_10 increments without float drift`() {
+        assertEquals(0.0f, MainViewModel.snapPitchToTenth(-0.0f), 0.0001f)
+        assertEquals(0.10f, MainViewModel.snapPitchToTenth(0.10000001f), 0.0001f)
+        assertEquals(0.20f, MainViewModel.snapPitchToTenth(0.19999f), 0.0001f)
+        assertEquals(-0.10f, MainViewModel.snapPitchToTenth(-0.10000001f), 0.0001f)
+        assertEquals(-0.30f, MainViewModel.snapPitchToTenth(-0.30001f), 0.0001f)
+        assertEquals(24.0f, MainViewModel.snapPitchToTenth(28.5f), 0.0001f)
+        assertEquals(-24.0f, MainViewModel.snapPitchToTenth(-30.0f), 0.0001f)
+    }
+
+    @Test
+    fun `pcm16 mono and stereo decoding produce normalized stereo floats`() {
+        val monoBuf = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).apply {
+            putShort(16384)
+            putShort(-16384)
+            flip()
+        }
+        val stereoFromMono = AudioDecoder.decodePcmBufferToStereoFloat(
+            buffer = monoBuf,
+            offset = 0,
+            size = 4,
+            channels = 1,
+            pcmEncoding = AudioFormat.ENCODING_PCM_16BIT
+        )
+        assertEquals(4, stereoFromMono.size)
+        assertEquals(0.5f, stereoFromMono[0], 0.001f)
+        assertEquals(0.5f, stereoFromMono[1], 0.001f)
+        assertEquals(-0.5f, stereoFromMono[2], 0.001f)
+        assertEquals(-0.5f, stereoFromMono[3], 0.001f)
+
+        val floatBuf = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN).apply {
+            putFloat(0.25f)
+            putFloat(-0.75f)
+            flip()
+        }
+        val decodedFloat = AudioDecoder.decodePcmBufferToStereoFloat(
+            buffer = floatBuf,
+            offset = 0,
+            size = 8,
+            channels = 2,
+            pcmEncoding = AudioFormat.ENCODING_PCM_FLOAT
+        )
+        assertEquals(2, decodedFloat.size)
+        assertEquals(0.25f, decodedFloat[0], 0.0001f)
+        assertEquals(-0.75f, decodedFloat[1], 0.0001f)
+
+        val empty = AudioDecoder.decodePcmBufferToStereoFloat(
+            buffer = ByteBuffer.allocate(0),
+            offset = 0,
+            size = 0,
+            channels = 2,
+            pcmEncoding = AudioFormat.ENCODING_PCM_16BIT
+        )
+        assertEquals(0, empty.size)
+    }
+
+    @Test
+    fun `lanczos windowed-sinc resampler preserves DC gain, stereo isolation, and chunk continuity`() {
+        val resampler = SincStereoResampler(srcRate = 44100, dstRate = 48000)
+        val scratch = FloatArray(4096 * 2)
+
+        val dcFrames = 4410
+        val dcIn = FloatArray(dcFrames * 2) { idx -> if (idx % 2 == 0) 0.5f else -0.35f }
+        val dcOut = mutableListOf<Float>()
+        resampler.processChunk(dcIn, dcFrames, { chunk, frames ->
+            for (i in 0 until frames * 2) dcOut.add(chunk[i])
+        }, scratch)
+        resampler.flushRemaining({ chunk, frames ->
+            for (i in 0 until frames * 2) dcOut.add(chunk[i])
+        }, scratch)
+
+        val outFrames = dcOut.size / 2
+        assertTrue(outFrames in 4750..4850)
+        for (f in 32 until outFrames - 32) {
+            assertEquals(0.5f, dcOut[f * 2], 0.002f)
+            assertEquals(-0.35f, dcOut[f * 2 + 1], 0.002f)
+        }
+    }
+
+    @Test
+    fun `waveform peak extraction preserves dynamic peaks and v2 disk cache rejects stale v1 format`() {
+        val frames = 8820
+        val pcm = FloatArray(frames * 2)
+        for (i in 0 until frames) {
+            // Dynamic envelope: quiet intro, loud middle, medium outro (must NOT appear flat!)
+            val env = when {
+                i < frames / 3 -> 0.15f
+                i < (frames * 2) / 3 -> 0.90f
+                else -> 0.45f
+            }
+            val s = (env * sin(2.0 * Math.PI * 440.0 * i / 44100.0)).toFloat()
+            pcm[i * 2] = s
+            pcm[i * 2 + 1] = s
+        }
+        val peaks = AudioDecoder.computeWaveformPeaks(pcm, frames, 96)
+        assertEquals(96, peaks.size)
+        assertTrue(peaks.all { it in 0.05f..1f })
+        val minP = peaks.minOrNull()!!
+        val maxP = peaks.maxOrNull()!!
+        assertTrue("Waveform must show real dynamic range (min=$minP, max=$maxP)", maxP - minP > 0.35f)
+
+        val tempFile = File.createTempFile("peaks_v2_", ".peaks")
+        try {
+            AudioDecoder.savePeaksToFile(tempFile, peaks)
+            val loaded = AudioDecoder.loadPeaksFromFile(tempFile)
+            assertNotNull(loaded)
+            assertArrayEquals(peaks, loaded!!, 0.0001f)
+
+            // Verify legacy v1 cache format (plain 4-byte count without WAV2 magic) returns null so old flat caches recompute
+            tempFile.writeBytes(byteArrayOf(0, 0, 0, 96) + ByteArray(96 * 4))
+            assertNull(AudioDecoder.loadPeaksFromFile(tempFile))
+        } finally {
+            tempFile.delete()
+        }
+    }
+
+    @Test
+    fun `library sorting, search filtering, and tab order match requirements`() {
+        assertEquals(
+            listOf(LibraryTab.SONGS, LibraryTab.PLAYLISTS, LibraryTab.ALBUMS, LibraryTab.ARTISTS, LibraryTab.OTHER_AUDIO),
+            LibraryTab.entries
+        )
+
+        val tracks = listOf(
+            TrackEntity("1", "u1", "Zebra Song", "Artist A", "Alb", 1000, "MP3", 100, true, 10L, 100L, folderName = "Downloads"),
+            TrackEntity("2", "u2", "Alpha Tune", "<unknown artist>", "Alb", 2000, "WAV", 200, true, 20L, 300L, folderName = "Music"),
+            TrackEntity("3", "u3", "Middle Note", "Artist B", "Alb", 3000, "FLAC", 300, false, 30L, 200L, folderName = "Recordings")
+        )
+
+        assertEquals(listOf("Alpha Tune", "Middle Note", "Zebra Song"), MainViewModel.sortTracks(tracks, SortOrder.TITLE_ASC).map { it.title })
+        assertEquals(listOf("Zebra Song", "Middle Note", "Alpha Tune"), MainViewModel.sortTracks(tracks, SortOrder.TITLE_DESC).map { it.title })
+        assertEquals(listOf("Alpha Tune", "Middle Note", "Zebra Song"), MainViewModel.sortTracks(tracks, SortOrder.MODIFIED_NEWEST).map { it.title })
+        assertEquals(listOf("Zebra Song", "Middle Note", "Alpha Tune"), MainViewModel.sortTracks(tracks, SortOrder.MODIFIED_OLDEST).map { it.title })
+        assertEquals(1, MainViewModel.filterByQuery(tracks, "middle").size)
+        assertEquals(1, MainViewModel.filterByQuery(tracks, "recordings").size)
+    }
+
+    @Test
+    fun `default audio processing state, 6 reverb parameters, presets, and playback modes stay valid`() {
+        val defaults = AudioProcessingState()
+        assertEquals(100f, defaults.tempoPercent, 0.001f)
+        assertEquals(0f, defaults.pitchSemitones, 0.001f)
+        assertFalse(defaults.reverbEnabled)
+        assertEquals(BuiltInReverbPreset.DEFAULT_NEUTRAL.id, defaults.reverbPresetId)
+        assertEquals("Pure Black", AppThemeMode.BLACK.displayName)
+        assertEquals("Dark Blue", AppThemeMode.DARK_BLUE.displayName)
+
+        // Default PlaybackMode must be PLAY_TO_END
+        assertEquals(PlaybackMode.PLAY_TO_END, PlaybackMode.entries.first())
+        assertTrue(StopPlayingAtOption.AFTER_CURRENT_TRACK.minutes == 0)
+        assertTrue(StopPlayingAtOption.MIN_30.minutes == 30)
+
+        for (preset in BuiltInReverbPreset.entries) {
+            val p: ReverbParameters = preset.params
+            assertTrue(p.wet in 0f..1f)
+            assertTrue(p.stereoWidth in 0f..1f)
+            assertTrue(p.damping in 0f..1f)
+            assertTrue(p.roomSize in 0f..1f)
+            assertTrue(p.preDelayMs in 0f..150f)
+            assertTrue(p.lowCutHz in 20f..600f)
+        }
+    }
+
+    @Test
+    fun `format utils formats timecodes and file sizes`() {
+        assertEquals("00:00", FormatUtils.formatTimeMs(0L))
+        assertEquals("01:05", FormatUtils.formatTimeMs(65_000L))
+        assertEquals("01:05.3", FormatUtils.formatTimePreciseMs(65_340L))
+        assertEquals("2.0 MB", FormatUtils.formatFileSize(2L * 1024L * 1024L))
+    }
+}

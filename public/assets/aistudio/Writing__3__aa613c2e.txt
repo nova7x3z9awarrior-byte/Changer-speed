@@ -1,0 +1,744 @@
+COMPLETE APP IMPROVEMENT & IMPLEMENTATION INSTRUCTIONS
+
+Music Speed Changer – UI, Playback, Library, Audio Effects & Performance
+
+You are working on my existing Android Music Speed Changer application. Before making any changes, carefully inspect the complete existing codebase, architecture, UI components, playback engine, audio processing pipeline, database, navigation, and currently implemented features.
+
+IMPORTANT: Do not create a new application or replace the existing architecture unnecessarily. Improve the existing application while preserving its working functionality.
+
+The application already uses the Signalsmith Stretch engine for pitch and time stretching. Pitch changing currently sounds excellent. Do not replace, remove, or unnecessarily modify Signalsmith Stretch.
+
+My main priorities are:
+
+1. Extremely smooth UI and scrolling.
+2. Professional music-player functionality.
+3. Accurate pitch adjustment.
+4. Full-device music library scanning.
+5. Functional playlists and music management.
+6. Professional audio effects and presets.
+7. Smooth mini-player and full-player transitions.
+
+---
+
+1. PITCH SLIDER PRECISION
+
+Currently, the pitch slider changes values in increments of 0.50. This is too large.
+
+Change the pitch adjustment precision to 0.10 per step.
+
+Requirements:
+
+- One increment increases pitch by exactly +0.10.
+- One decrement decreases pitch by exactly -0.10.
+- Do not make jumps of 0.50.
+- Update the slider, plus/minus controls, displayed pitch value, and internal processing parameters consistently.
+- Ensure the displayed value accurately reflects the actual pitch being applied.
+- Maintain smooth pitch transitions without clicks, pops, or audio interruptions.
+- Preserve the existing Signalsmith Stretch implementation and its current sound quality.
+- Ensure the new precision does not introduce unnecessary processing or performance overhead.
+
+Example:
+
+- 0.00 → +0.10 → +0.20 → +0.30
+- 0.00 → -0.10 → -0.20 → -0.30
+
+Use appropriate rounding to avoid floating-point display errors.
+
+2. COMPLETE UI PERFORMANCE OPTIMIZATION
+
+The current interface feels stuttery when scrolling vertically and navigating between sections. It does not feel as smooth as Music Speed Changer.
+
+This must be investigated and fixed properly.
+
+Inspect:
+
+- Jetpack Compose recomposition frequency.
+- LazyColumn and LazyRow implementation.
+- Unstable state objects.
+- Unnecessary state updates.
+- Expensive calculations inside composables.
+- Image loading and thumbnail decoding.
+- Main-thread database operations.
+- Music library scanning operations.
+- Audio processing work accidentally running on the UI thread.
+- Unnecessary animations.
+- Memory allocations during scrolling.
+- Large lists without stable item keys.
+- Excessive nested scrolling.
+- Repeated file-system queries.
+- Bitmap decoding and caching.
+
+Implementation requirements:
+
+- Use LazyColumn/LazyRow correctly for large collections.
+- Add stable keys to list items.
+- Keep expensive operations off the main thread.
+- Use appropriate coroutine dispatchers.
+- Use efficient image loading and thumbnail caching.
+- Avoid unnecessary recompositions.
+- Use derivedStateOf and remember appropriately.
+- Keep playback state updates efficient.
+- Avoid recreating expensive objects during recomposition.
+- Ensure smooth navigation and transitions.
+- Avoid excessive animations and decorative effects.
+- Do not compromise the existing visual design.
+
+Target: The application should feel extremely smooth, responsive, and consistent, including on a device with 6 GB RAM.
+
+Do not simply increase animation duration or hide stuttering with animations. Fix the actual performance bottlenecks.
+
+3. MUSIC THUMBNAILS / ALBUM ART
+
+Music thumbnails are currently not appearing correctly.
+
+Implement proper album-art and thumbnail loading.
+
+Requirements:
+
+- Display the actual album artwork associated with each audio file.
+- Read embedded artwork from audio metadata where available.
+- Support Android MediaStore album-art information.
+- Use a suitable fallback when artwork is unavailable.
+- Do not display broken images or blank image containers.
+- Cache decoded artwork to avoid repeated decoding.
+- Use appropriate image sizes for list thumbnails and the full player.
+- Ensure artwork appears in the library, playlists, mini-player, and full player.
+- Update artwork correctly when switching tracks.
+
+Do not use the same generic image for every song when actual artwork is available.
+
+4. MINI-PLAYER AND FULL-PLAYER SWIPE GESTURES
+
+Implement proper swipe gestures between the mini-player and full-player screens.
+
+Full player → Mini-player
+
+When the full player is open:
+
+- The player header/top area should support a downward swipe gesture.
+- The user should be able to drag or swipe the player downward.
+- Once the gesture passes the appropriate threshold, smoothly minimize the full player into the mini-player.
+- Preserve the currently playing song and playback position.
+- Do not restart playback.
+- The transition must feel natural and responsive.
+
+Mini-player → Full player
+
+When the mini-player is visible:
+
+- Swiping upward on the mini-player should expand it into the full player.
+- The transition should be smooth.
+- Preserve the playback state.
+- Ensure the gesture does not interfere with normal playback controls.
+
+Support both gestures with appropriate drag thresholds, velocity handling, and smooth spring-based transitions.
+
+Avoid gesture conflicts with vertical scrolling and buttons.
+
+5. SONG THREE-DOT MENU
+
+Add a functional three-dot menu for each song in the library and other relevant song lists.
+
+The menu must contain:
+
+1. Add to Playlist
+2. Add to Favorites
+3. Details
+4. Hide
+5. Delete from Device
+
+Add to Playlist
+
+- Open a playlist-selection menu.
+- Display all existing playlists.
+- Allow the user to select the playlist where the song should be added.
+- Show a Create New Playlist option at the bottom.
+- Also provide Favorites as an available destination.
+- Prevent duplicate entries unless the existing design intentionally supports them.
+
+Add to Favorites
+
+- Add the selected song to Favorites.
+- Update the UI immediately.
+- Persist the change.
+- Allow removing it from Favorites later.
+
+Details
+
+Show relevant metadata:
+
+- Song title
+- Artist
+- Album
+- Duration
+- File name
+- File location
+- File size
+- Format
+- Bitrate, if available
+- Sample rate, if available
+
+Hide
+
+- Hide the selected song from the application's library.
+- Do not delete the original audio file.
+- Persist hidden status.
+- Provide a suitable way to manage or restore hidden songs.
+
+Delete from Device
+
+- Actually delete the selected audio file from the device only after explicit confirmation.
+- Use the appropriate Android MediaStore deletion permission/confirmation flow.
+- Handle Android 10+ scoped storage correctly.
+- Refresh the library after successful deletion.
+- Never silently delete a file.
+
+All five actions must be fully functional, not just visual menu entries.
+
+6. AUDIO EFFECTS PANEL – COLLAPSIBLE DROPDOWN
+
+In the audio effects section, add a downward arrow next to the Reverb label.
+
+When the arrow is pressed, expand a panel containing the complete reverb controls.
+
+The panel should include:
+
+1. Wet
+2. Stereo Width
+3. High Frequency Damping
+4. Room Size
+5. Pre-Delay
+6. Low Frequency Cut
+
+Controls
+
+- Use suitable sliders and numeric values.
+- Update the audio processing engine in real time.
+- Smoothly interpolate parameter changes to avoid audio clicks.
+- Avoid blocking the audio thread.
+- Keep UI and DSP parameter states synchronized.
+
+Default settings
+
+Use sensible, neutral, professionally tuned default settings.
+
+The default must sound natural and should not unnecessarily color the original recording.
+
+Do not choose exaggerated reverb values as defaults.
+
+Presets
+
+Add:
+
+- Built-in presets.
+- Save Preset.
+- Apply Preset.
+- Delete custom presets.
+- Restore Default.
+
+Provide useful built-in presets such as:
+
+- Default / Neutral
+- Small Room
+- Large Room
+- Studio
+- Hall
+- Wide
+
+Preset names and values must be appropriate to the actual DSP implementation.
+
+Technical requirements
+
+- Inspect the existing audio effects implementation first.
+- If a parameter is not supported by the current DSP engine, implement it properly or explain the limitation rather than adding a fake control.
+- Store custom presets persistently.
+- Ensure preset changes do not interrupt playback.
+- Keep audio processing efficient.
+
+7. PLAYBACK MODE BUTTON – REPLACE THE CURRENT ICON
+
+Near the Previous Track button, there is currently an icon that must be removed and replaced with a playback-mode control.
+
+The default mode must be:
+
+Play Through Queue Until the End
+
+When the user presses this button, cycle through the following modes:
+
+1. Play Through Queue Until the End
+2. Repeat All
+3. Repeat Current Track
+4. Stop Playing At
+
+Stop Playing At
+
+This option must allow the user to configure when playback stops.
+
+Inspect the existing player architecture and implement the most appropriate behavior, such as:
+
+- Stop after the current track.
+- Stop after a selected duration or timer.
+
+The selected playback mode must be clearly indicated by the button icon/state.
+
+Requirements:
+
+- Default mode: Play Through Queue Until the End.
+- Playback modes must actually work.
+- Persist the selected mode where appropriate.
+- Correctly handle the end of a song and the end of the queue.
+- Do not accidentally restart playback when reaching the end of the queue.
+- Ensure repeat-current and repeat-all behavior is correct.
+
+Use clear icons and subtle visual feedback.
+
+8. REAL AUDIO WAVEFORM
+
+There is already a waveform section in the application, but it currently appears flat.
+
+Inspect the existing waveform implementation before replacing anything.
+
+The waveform must represent the actual audio content of the currently playing song.
+
+Requirements:
+
+- Generate waveform data from the actual audio file.
+- Use audio samples or an efficient waveform extraction method.
+- Do not generate a decorative random waveform.
+- Do not use a constant flat waveform.
+- Display meaningful peaks and amplitude variations.
+- Synchronize the playback progress indicator with the waveform.
+- Allow seeking by tapping or dragging on the waveform if the existing design supports it.
+- Cache waveform data to avoid recalculating it every time.
+- Do not decode the entire song on the UI thread.
+- Ensure waveform generation does not interrupt playback.
+- Handle long audio files efficiently.
+
+The waveform should update correctly when the current track changes.
+
+9. FULL-DEVICE MUSIC LIBRARY SCANNING
+
+The music library must scan the entire phone, not just one selected folder.
+
+Requirements:
+
+- Discover supported audio files across the device.
+- Use Android MediaStore as the primary library source.
+- Include music from all accessible locations.
+- Do not restrict scanning to a single directory.
+- Respect Android scoped-storage rules and permissions.
+- Request READ_MEDIA_AUDIO on supported Android versions.
+- Handle older Android versions with their appropriate permissions.
+- Handle permission denial gracefully.
+- Avoid duplicate songs.
+- Exclude inaccessible or invalid entries.
+- Refresh the library when appropriate.
+- Keep scanning in the background.
+- Show a suitable loading/progress state when needed.
+- Do not freeze the UI during scanning.
+
+Do not recursively scan protected Android directories or attempt to bypass Android storage restrictions.
+
+Use MediaStore efficiently and ensure that the library includes all music files that Android makes accessible to the application.
+
+10. NAVIGATION DRAWER – THREE-LINE MENU
+
+When the user presses the three-line menu icon, open a half-screen navigation drawer or bottom/side sheet appropriate to the existing layout.
+
+IMPORTANT: It must not cover the entire screen. It should occupy approximately half the available screen area, with the remaining content visually distinguishable behind it.
+
+The drawer must contain the following structure:
+
+A. Library
+
+- Library should be selected by default when the application opens.
+- It should be the first navigation option.
+- Show a clear selected state.
+
+B. Folders
+
+- Display music grouped by folders.
+- Each folder should show its name and the number of songs where possible.
+- Opening a folder should display its songs.
+- Folder contents should come from the full-device music library.
+
+C. Settings
+
+- Add Settings to the navigation drawer.
+- Move the Theme option into Settings.
+- Remove Theme from the drawer's main navigation options.
+- Remove Sort By from the drawer.
+- Keep the remaining useful existing options and reorganize them logically.
+
+D. Audio Recorder
+
+Add an Audio Recorder section.
+
+Inspect whether recording functionality already exists.
+
+If it exists, connect the navigation item to the actual recorder.
+
+If it does not exist, implement a functional audio recorder with:
+
+- Record
+- Pause
+- Resume
+- Stop
+- Save recording
+- Recording duration
+- Appropriate microphone permission handling
+- A clear recording destination
+
+Do not add a non-functional recorder button.
+
+E. Audio Picker
+
+Add an Audio Picker section.
+
+It must open a proper Android audio-selection interface or an appropriate in-app picker.
+
+Requirements:
+
+- Browse accessible audio files.
+- Select an audio file.
+- Open/play the selected file in the player.
+- Handle invalid or inaccessible files gracefully.
+
+F. Currently Playing Song at the Bottom
+
+At the bottom of the drawer, display a compact currently-playing song section.
+
+It must include:
+
+- Actual album thumbnail.
+- Song title.
+- Artist name.
+- Appropriate playback status or progress if supported.
+
+The displayed song must update automatically when the current track changes.
+
+Ensure the thumbnail and text are aligned correctly and do not overflow.
+
+Drawer behavior
+
+- Open and close smoothly.
+- Occupy approximately half the screen.
+- Allow dismissal by tapping outside or swiping.
+- Do not interfere with the mini-player.
+- Preserve navigation state.
+- Keep all entries functional.
+
+11. ADD A PLAYLIST SECTION NEXT TO SONGS
+
+In the main Library screen, there is a Songs section near the top.
+
+Add a Playlists section on the right side of the Songs section.
+
+When the user selects Playlists, display:
+
+- Create New Playlist.
+- All previously created playlists.
+- Playlist artwork or a suitable generated collage of song artwork.
+- Playlist name.
+- Number of tracks where possible.
+
+Create New Playlist
+
+Allow the user to:
+
+- Enter a playlist name.
+- Create the playlist.
+- Save it persistently.
+- Open it.
+- Add and remove songs.
+- Rename it where appropriate.
+- Delete it with confirmation.
+
+Add to Playlist integration
+
+When the user selects Add to Playlist from a song's three-dot menu:
+
+- Display all existing playlists.
+- Allow selecting a destination playlist.
+- Display Create New Playlist underneath the existing playlists.
+- Include Favorites as an available destination.
+- Save the song to the selected destination.
+- Update the UI immediately.
+
+Playlist data must remain available after restarting the application.
+
+Use the existing database architecture if possible. Do not create duplicate playlist storage systems.
+
+12. SEARCH – AUTOMATIC KEYBOARD
+
+When the user presses the Search button:
+
+- Open the search interface.
+- Automatically request focus for the search field.
+- Automatically display the Android keyboard.
+- Allow immediate typing without requiring another tap.
+- Search the library efficiently.
+- Support song titles, artists, albums, and relevant metadata.
+- Display matching results smoothly.
+- Provide a clear button to remove the search query.
+- Handle an empty result state.
+
+Avoid opening the keyboard repeatedly during recomposition or navigation.
+
+13. ORGANIZE THE EXISTING NAVIGATION OPTIONS
+
+The existing three-line navigation menu has options that need to be reorganized.
+
+Apply these changes:
+
+- Keep the most important options at the top.
+- Library must remain the default selected section.
+- Add Folders underneath Library.
+- Add Playlists in the appropriate place.
+- Add Settings.
+- Add Audio Recorder.
+- Add Audio Picker.
+- Move Theme into Settings.
+- Remove Sort By from the drawer.
+- Keep other useful existing functions, but organize them cleanly.
+
+Do not remove existing working features unless explicitly requested.
+
+14. HALF-SCREEN DRAWER DESIGN
+
+The three-line menu currently opens a section that takes too much screen space.
+
+Change it to a half-screen panel.
+
+Requirements:
+
+- Approximately 50% of available screen height or an equivalent compact presentation appropriate to the existing layout.
+- Keep the current screen visible behind it.
+- Add a suitable dimmed background.
+- Smooth open/close gestures.
+- Rounded corners consistent with the existing theme.
+- Proper content spacing.
+- No excessive decoration.
+- Must work on different screen sizes.
+
+Do not use a full-screen replacement page for this drawer.
+
+15. REMOVE THE THEME/TWEAK OPTION FROM THE PLAYER HEADER
+
+When a song is open, there is a Tweak icon in the player header.
+
+It currently provides a Theme-related option.
+
+Remove the Theme option from this player-header Tweak menu.
+
+Theme configuration must be accessible through Settings instead.
+
+If the Tweak icon has no remaining useful function after this change, remove the icon from the player header.
+
+Do not leave an empty or misleading menu.
+
+16. AUDIO QUALITY AND LOUDNESS INVESTIGATION
+
+The pitch-changing quality is currently good, but the output volume sounds lower than Music Speed Changer.
+
+Investigate the complete audio signal chain before changing gain values.
+
+Inspect:
+
+- Audio decoder output level.
+- Signalsmith Stretch output.
+- TimePitchProcessor.
+- Effects chain.
+- Reverb wet/dry mixing.
+- Limiter.
+- JNI conversion.
+- Oboe output configuration.
+- Float-to-output conversion.
+- Any master-volume multiplier.
+- Any accidental attenuation.
+
+Measure:
+
+- RMS.
+- Peak level.
+- True peak where practical.
+- Loudness changes.
+- Limiter gain reduction.
+- Output level at normal 1.0x playback and at altered speed/pitch settings.
+
+Requirements:
+
+- Preserve the quality of the current Signalsmith Stretch engine.
+- Preserve natural vocals and instrument separation.
+- Do not apply blind amplification.
+- Avoid clipping and distortion.
+- Maintain appropriate peak protection.
+- Preserve unity playback level at 1.0x.
+- Compare normal playback and altered playback.
+- Ensure audio effects do not unnecessarily reduce overall loudness.
+- Avoid aggressive compression or limiting.
+
+The target is competitive perceived loudness without sacrificing audio quality.
+
+17. GENERAL UI DESIGN REQUIREMENTS
+
+Maintain the existing application's visual identity.
+
+The UI should feel:
+
+- Modern.
+- Premium.
+- Clean.
+- Consistent.
+- Responsive.
+- Smooth.
+
+Avoid:
+
+- Unnecessary glass effects.
+- Excessive blur.
+- Unnecessary gradients.
+- Oversized buttons.
+- Unnecessary animations.
+- Excessive borders and decorative boxes.
+- Random redesigns of existing screens.
+
+Keep spacing, typography, colors, icons, and control sizes consistent throughout the application.
+
+All new features must visually match the existing design.
+
+18. FUNCTIONALITY AND TESTING REQUIREMENTS
+
+Do not consider a feature complete merely because its UI appears.
+
+Test the actual behavior.
+
+Pitch
+
+- 0.10 increment/decrement.
+- Positive and negative pitch.
+- Smooth transitions.
+- No audio interruptions.
+
+Player gestures
+
+- Full player to mini-player by downward swipe.
+- Mini-player to full player by upward swipe.
+- Playback position preserved.
+
+Song menu
+
+- Add to Playlist.
+- Add to Favorites.
+- Details.
+- Hide.
+- Delete from Device.
+
+Audio effects
+
+- All six reverb controls.
+- Default values.
+- Built-in presets.
+- Save and delete custom presets.
+- Real-time DSP updates.
+
+Playback modes
+
+- Play Through Queue Until the End.
+- Repeat All.
+- Repeat Current Track.
+- Stop Playing At.
+
+Waveform
+
+- Actual waveform extraction.
+- Correct song-specific display.
+- Progress synchronization.
+- Efficient caching.
+
+Library
+
+- Full-device MediaStore scan.
+- Folder grouping.
+- Correct album artwork.
+- No duplicate entries.
+- Correct permission handling.
+
+Navigation
+
+- Half-screen drawer.
+- Library selected by default.
+- Folders.
+- Playlists.
+- Settings.
+- Audio Recorder.
+- Audio Picker.
+- Current-song thumbnail.
+
+Search
+
+- Automatic keyboard opening.
+- Immediate typing.
+- Accurate results.
+
+Performance
+
+- Smooth scrolling.
+- No unnecessary recompositions.
+- No main-thread disk operations.
+- No UI freezes.
+- No playback interruptions.
+- No memory leaks.
+- No crashes.
+
+---
+
+19. IMPLEMENTATION RULES – VERY IMPORTANT
+
+1. First inspect the existing repository and identify the exact files responsible for each feature.
+2. Check which requested features already exist and improve them instead of creating duplicates.
+3. Preserve the existing Signalsmith Stretch engine.
+4. Preserve the current working playback architecture.
+5. Do not replace the entire UI unnecessarily.
+6. Do not remove existing working features.
+7. Do not add fake UI controls.
+8. Do not use placeholder waveform data when actual audio data is required.
+9. Do not show generic artwork when real album art exists.
+10. Do not block the main thread with scanning, decoding, database, or DSP work.
+11. Follow Android 14 and modern Android storage/permission requirements.
+12. Keep the application offline and local. Do not add cloud services, analytics, advertisements, or unnecessary internet dependencies.
+13. Keep the application lightweight.
+14. Do not introduce unnecessary dependencies.
+15. Keep the audio callback real-time safe. Avoid allocations, blocking locks, and disk/database operations inside it.
+16. Use the existing project architecture and database wherever possible.
+17. Make sure all UI controls are connected to real application logic.
+18. Do not claim a feature is complete until it has been implemented and tested.
+
+20. FINAL BUILD AND DELIVERY
+
+After implementation:
+
+- Run the available unit tests.
+- Run native C++ DSP tests.
+- Run Android lint or equivalent checks where configured.
+- Compile the debug APK.
+- Compile the release APK if signing configuration is available.
+- Fix all compilation errors.
+- Fix relevant test failures.
+- Check for missing resources and dependencies.
+- Verify the application launches.
+- Verify the new features do not break existing playback.
+- Check performance on realistic large music libraries.
+- Report any feature that could not be fully tested.
+
+At the end, provide:
+
+1. A list of files changed.
+2. A list of features implemented.
+3. A list of existing features preserved.
+4. Test results.
+5. Build results.
+6. APK artifact or verified download link, if successfully generated.
+7. Any remaining issues or limitations.
+
+FINAL PRIORITY: The application must feel as smooth and polished as Music Speed Changer while preserving the excellent pitch quality already achieved with Signalsmith Stretch. Correct functionality, smooth performance, and audio quality are more important than adding unnecessary visual effects.
