@@ -30,7 +30,7 @@ jobs:
           packages: ''
       - name: Install Android SDK packages
         run: |
-          sdkmanager --install "platforms;android-36" "platforms;android-36-ext1" "build-tools;36.0.0" "platform-tools" "cmake;3.22.1"
+          sdkmanager --install "platforms;android-36" "platforms;android-36.1" "build-tools;36.0.0" "platform-tools" "cmake;3.22.1"
       - name: Run Kotlin unit tests
         run: |
           chmod +x ./gradlew
@@ -64,7 +64,7 @@ jobs:
           packages: ''
       - name: Install Android SDK packages
         run: |
-          sdkmanager --install "platforms;android-36" "platforms;android-36-ext1" "build-tools;36.0.0" "platform-tools" "cmake;3.22.1"
+          sdkmanager --install "platforms;android-36" "platforms;android-36.1" "build-tools;36.0.0" "platform-tools" "cmake;3.22.1"
       - name: Create CI debug keystore
         run: |
           keytool -genkeypair -v -keystore debug.keystore -storepass android \
@@ -99,7 +99,7 @@ jobs:
           packages: ''
       - name: Install Android SDK packages
         run: |
-          sdkmanager --install "platforms;android-36" "platforms;android-36-ext1" "build-tools;36.0.0" "platform-tools" "cmake;3.22.1"
+          sdkmanager --install "platforms;android-36" "platforms;android-36.1" "build-tools;36.0.0" "platform-tools" "cmake;3.22.1"
       - name: Prepare release signing key
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
