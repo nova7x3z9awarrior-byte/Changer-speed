@@ -159,6 +159,9 @@ void runFullPipelineAndCheckLoudness(
     EffectsChain fx;
     proc.prepare(sampleRate, 1024);
     fx.prepare(sampleRate);
+    // This suite validates time-stretch loudness preservation and limiter behavior.
+    // Exercise the independent loudness normalizer in its dedicated test below.
+    fx.setNormalizationEnabled(false);
     proc.setParameters(tempo, pitchSt);
     fx.setReverbParams(reverbParams);
 
