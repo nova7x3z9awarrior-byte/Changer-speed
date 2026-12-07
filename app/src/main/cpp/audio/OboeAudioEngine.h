@@ -59,6 +59,12 @@ public:
         float preDelayMs,
         float lowCutHz
     );
+    void setEngineQualitySettings(
+        int qualityMode,
+        bool smoothTransitions,
+        bool limiterEnabled,
+        bool normalizationEnabled = true
+    );
 
     // Pull processed block (also usable by Kotlin AudioTrack fallback if Oboe fails)
     int renderAudioBlock(float* outStereo, int numFrames);
@@ -96,6 +102,8 @@ private:
     int64_t ringWriteFrame_ = 0;
     int64_t expectedTotalFrames_ = 0;
     bool eofReached_ = false;
+    std::atomic<int64_t> atomicRingWrite_{0};
+    std::atomic<int64_t> atomicExpectedTotal_{0};
 
     std::atomic<bool> isPlaying_{false};
     std::atomic<bool> trackFinished_{false};
@@ -112,6 +120,45 @@ private:
 
     std::vector<float> rawReadBuf_;
     std::vector<float> processedBuf_;
+};
+
+// Standalone non-realtime offline renderer for "Save Edited Track" export
+// using the exact same Signalsmith Stretch + EffectsChain DSP as live playback.
+class OfflineDspSession {
+public:
+    void configure(
+        int sampleRate,
+        float tempoPercent,
+        float pitchSemitones,
+        bool reverbEnabled,
+        float wet,
+        float stereoWidth,
+        float damping,
+        float roomSize,
+        float preDelayMs,
+        float lowCutHz,
+        int qualityMode,
+        bool limiterEnabled,
+        bool normalizationEnabled
+    );
+
+    // Pushes decoded input stereo frames into an internal accumulator and emits tempo-stretched,
+    // pitch-shifted, reverb + normalized + limited output frames. Returns output frames written.
+    int processInputBlock(
+        const float* inStereo,
+        int inFrames,
+        float* outStereo,
+        int maxOutFrames
+    );
+
+    int flushTail(float* outStereo, int maxOutFrames);
+
+private:
+    double tempoRatio_ = 1.0;
+    TimePitchProcessor timePitch_;
+    EffectsChain effects_;
+    std::vector<float> staging_;
+    int stagingFrames_ = 0;
 };
 
 } // namespace musicspeed

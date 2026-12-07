@@ -25,10 +25,14 @@ public:
     void prepare(double sampleRate);
     void reset();
     void setReverbParams(const ReverbParams& params);
+    void setLimiterEnabled(bool enabled) { limiterEnabled_.store(enabled); }
+    void setNormalizationEnabled(bool enabled) { normalizationEnabled_.store(enabled); }
+    bool isNormalizationEnabled() const { return normalizationEnabled_.load(); }
     void processStereoInterleaved(float* buffer, int numFrames);
 
     float getLastLimiterGainReductionDb() const { return lastGainReductionDb_.load(); }
     float getLastOutputPeak() const { return lastOutputPeak_.load(); }
+    float getLastNormalizationGainDb() const { return lastNormalizationGainDb_.load(); }
 
 private:
     struct CombFilter {
@@ -50,6 +54,8 @@ private:
 
     double sampleRate_ = 48000.0;
     ReverbParams targetParams_;
+    std::atomic<bool> limiterEnabled_{true};
+    std::atomic<bool> normalizationEnabled_{true};
 
     // Smoothed parameter state (click-free UI/preset updates)
     float curWet_ = 0.0f;
@@ -68,6 +74,12 @@ private:
     // 1-pole High-Pass Filter state on wet send (Low Frequency Cut)
     float hpfInL_ = 0.0f, hpfOutL_ = 0.0f;
     float hpfInR_ = 0.0f, hpfOutR_ = 0.0f;
+
+    // Transparent gated RMS Loudness Normalizer (no pumping, preserves macro-dynamics)
+    float normRmsSq_ = 0.0f;
+    float normCurrentGain_ = 1.0f;
+    float normBlockSmooth_ = 0.03f;
+    std::atomic<float> lastNormalizationGainDb_{0.0f};
 
     // Transparent stereo-linked peak limiter state
     float limiterEnv_ = 0.0f;

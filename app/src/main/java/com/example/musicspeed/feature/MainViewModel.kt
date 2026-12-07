@@ -3,6 +3,7 @@ package com.example.musicspeed.feature
 import android.Manifest
 import android.app.Application
 import android.app.PendingIntent
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
@@ -16,18 +17,24 @@ import com.example.musicspeed.data.local.entity.CustomReverbPresetEntity
 import com.example.musicspeed.data.local.entity.PlaylistEntity
 import com.example.musicspeed.data.local.entity.QueueItemEntity
 import com.example.musicspeed.data.local.entity.TrackEntity
+import com.example.musicspeed.data.repository.MediaStoreObserver
 import com.example.musicspeed.data.repository.TrackTechnicalDetails
 import com.example.musicspeed.domain.model.AppThemeMode
 import com.example.musicspeed.domain.model.AudioProcessingState
+import com.example.musicspeed.domain.model.AudioQualityMode
 import com.example.musicspeed.domain.model.BuiltInReverbPreset
 import com.example.musicspeed.domain.model.PlaybackMode
 import com.example.musicspeed.domain.model.ReverbParameters
 import com.example.musicspeed.domain.model.SortOrder
 import com.example.musicspeed.domain.model.StopPlayingAtOption
+import com.example.musicspeed.playback.AudioExporter
 import com.example.musicspeed.playback.MiniPlayerState
 import com.example.musicspeed.playback.PlayerUiState
 import com.example.musicspeed.playback.RecorderUiState
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -73,6 +80,16 @@ data class TrackDetailsUiState(
     val details: TrackTechnicalDetails? = null
 )
 
+@Immutable
+data class ExportUiState(
+    val trackTitle: String,
+    val progress: Float = 0f,
+    val isExporting: Boolean = true,
+    val isCompleted: Boolean = false,
+    val outputFileName: String? = null,
+    val errorMessage: String? = null
+)
+
 class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as MusicSpeedApplication
     private val repo = app.musicRepository
@@ -105,6 +122,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _trackDetailsState = MutableStateFlow<TrackDetailsUiState?>(null)
     val trackDetailsState: StateFlow<TrackDetailsUiState?> = _trackDetailsState.asStateFlow()
+
+    private val _exportState = MutableStateFlow<ExportUiState?>(null)
+    val exportState: StateFlow<ExportUiState?> = _exportState.asStateFlow()
+    private var exportJob: Job? = null
 
     val allTracks: StateFlow<List<TrackEntity>> = repo.allTracks
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
@@ -247,22 +268,50 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     private var didAutoScan = false
+    private val mediaStoreObserver = MediaStoreObserver(
+        context = app,
+        scope = viewModelScope,
+        debounceMs = 850L,
+        onMediaChanged = {
+            if (hasAudioPermission()) {
+                scanDeviceMusic(silentIfUpToDate = true, forceFullCheck = true)
+            }
+        }
+    )
 
     init {
         autoScanIfPermissionGranted()
     }
 
-    fun autoScanIfPermissionGranted() {
-        if (didAutoScan) return
+    override fun onCleared() {
+        mediaStoreObserver.unregister()
+        exportJob?.cancel()
+        super.onCleared()
+    }
+
+    private fun hasAudioPermission(): Boolean {
         val perm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             Manifest.permission.READ_MEDIA_AUDIO
         } else {
             Manifest.permission.READ_EXTERNAL_STORAGE
         }
-        val granted = ContextCompat.checkSelfPermission(app, perm) == PackageManager.PERMISSION_GRANTED
-        if (granted) {
-            didAutoScan = true
-            scanDeviceMusic(silentIfUpToDate = true)
+        return ContextCompat.checkSelfPermission(app, perm) == PackageManager.PERMISSION_GRANTED
+    }
+
+    fun autoScanIfPermissionGranted() {
+        if (!hasAudioPermission()) return
+        mediaStoreObserver.register()
+        if (didAutoScan) return
+        didAutoScan = true
+        viewModelScope.launch {
+            // Defer slightly so first UI frame renders immediately before storage IO begins
+            delay(180L)
+            val currentSig = repo.getMediaStoreVersionSignature()
+            val savedSig = settingsRepo.lastMediaStoreVersionFlow.first()
+            if (currentSig != null && currentSig == savedSig) {
+                return@launch
+            }
+            scanDeviceMusic(silentIfUpToDate = true, forceFullCheck = true)
         }
     }
 
@@ -299,11 +348,143 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun scanDeviceMusic(silentIfUpToDate: Boolean = false) {
+    fun setAudioQualityMode(mode: AudioQualityMode) {
         viewModelScope.launch {
+            settingsRepo.updateSettings { it.copy(audioQualityMode = mode) }
+        }
+    }
+
+    fun setSmoothTransitions(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepo.updateSettings { it.copy(smoothTransitions = enabled) }
+        }
+    }
+
+    fun setLimiterEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepo.updateSettings { it.copy(limiterEnabled = enabled) }
+        }
+    }
+
+    fun setBackgroundPlaybackEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepo.updateSettings { it.copy(backgroundPlaybackEnabled = enabled) }
+        }
+    }
+
+    fun setLoudnessNormalizationEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepo.updateSettings { it.copy(loudnessNormalizationEnabled = enabled) }
+        }
+    }
+
+    fun buildShareIntent(track: TrackEntity): Intent? {
+        val shareUri = repo.getShareableUri(track) ?: return null
+        val mime = when (track.format.uppercase()) {
+            "MP3", "MPEG" -> "audio/mpeg"
+            "M4A", "MP4", "AAC" -> "audio/mp4"
+            "WAV" -> "audio/wav"
+            "FLAC" -> "audio/flac"
+            "OGG", "OPUS" -> "audio/ogg"
+            else -> "audio/*"
+        }
+        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+            type = mime
+            putExtra(Intent.EXTRA_STREAM, shareUri)
+            putExtra(Intent.EXTRA_SUBJECT, track.title)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        return Intent.createChooser(sendIntent, "Share \"${track.title}\"")
+    }
+
+    fun exportCurrentTrack(customBaseName: String? = null) {
+        val st = playerState.value
+        val track = st.currentTrack ?: return
+        if (exportJob?.isActive == true) return
+
+        val suggested = customBaseName?.trim()?.takeIf { it.isNotBlank() }
+            ?: "${track.title}_tempo${st.dspState.tempoPercent.toInt()}"
+
+        exportJob = viewModelScope.launch {
+            _exportState.value = ExportUiState(
+                trackTitle = track.title,
+                progress = 0f,
+                isExporting = true
+            )
+            try {
+                val curSettings = settings.value
+                val result = AudioExporter.exportProcessedTrack(
+                    context = app,
+                    track = track,
+                    dspState = st.dspState,
+                    qualityMode = curSettings.audioQualityMode,
+                    limiterEnabled = curSettings.limiterEnabled,
+                    normalizationEnabled = curSettings.loudnessNormalizationEnabled,
+                    outputFileBaseName = suggested,
+                    onProgress = { pct ->
+                        _exportState.update { cur ->
+                            cur?.copy(progress = pct)
+                        }
+                    }
+                )
+                repo.importAudioUri(
+                    uri = result.outputUri,
+                    folderPathOverride = "Music/MusicSpeedExports",
+                    folderNameOverride = "MusicSpeedExports"
+                )
+                _exportState.value = ExportUiState(
+                    trackTitle = track.title,
+                    progress = 1f,
+                    isExporting = false,
+                    isCompleted = true,
+                    outputFileName = result.displayName
+                )
+                _statusMessage.value = "Exported \"${result.displayName}\" to Music/MusicSpeedExports"
+            } catch (_: CancellationException) {
+                _exportState.value = null
+                _statusMessage.value = "Export canceled"
+            } catch (e: Exception) {
+                _exportState.value = ExportUiState(
+                    trackTitle = track.title,
+                    progress = 0f,
+                    isExporting = false,
+                    isCompleted = false,
+                    errorMessage = e.message ?: "Unable to export audio track"
+                )
+            }
+        }
+    }
+
+    fun cancelExport() {
+        exportJob?.cancel()
+        exportJob = null
+        _exportState.value = null
+    }
+
+    fun dismissExportDialog() {
+        if (exportJob?.isActive != true) {
+            _exportState.value = null
+        }
+    }
+
+    fun scanDeviceMusic(silentIfUpToDate: Boolean = false, forceFullCheck: Boolean = true) {
+        viewModelScope.launch {
+            if (!forceFullCheck) {
+                val sig = repo.getMediaStoreVersionSignature()
+                val prevSig = settingsRepo.lastMediaStoreVersionFlow.first()
+                if (sig != null && sig == prevSig) {
+                    if (!silentIfUpToDate) {
+                        _statusMessage.value = "Library is up to date"
+                    }
+                    return@launch
+                }
+            }
             _isScanning.value = true
             try {
                 val count = repo.scanDeviceMediaStoreIncremental()
+                repo.getMediaStoreVersionSignature()?.let { sig ->
+                    settingsRepo.setLastMediaStoreVersion(sig)
+                }
                 if (!silentIfUpToDate || count > 0) {
                     _statusMessage.value = if (count > 0) {
                         "Updated $count audio file(s)"

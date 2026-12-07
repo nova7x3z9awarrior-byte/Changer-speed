@@ -5,8 +5,12 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
@@ -43,6 +47,7 @@ fun TrackListBody(
     onPlayTrack: (TrackEntity) -> Unit,
     onAddToPlaylist: (TrackEntity) -> Unit,
     onToggleFavorite: (TrackEntity) -> Unit,
+    onShareTrack: (TrackEntity) -> Unit,
     onShowDetails: (TrackEntity) -> Unit,
     onHideTrack: (TrackEntity) -> Unit,
     onDeleteTrack: (TrackEntity) -> Unit,
@@ -50,7 +55,8 @@ fun TrackListBody(
     onAddToQueue: (TrackEntity) -> Unit,
     onScan: () -> Unit,
     onImport: () -> Unit,
-    onRemoveFromPlaylist: ((TrackEntity) -> Unit)? = null
+    onRemoveFromPlaylist: ((TrackEntity) -> Unit)? = null,
+    listState: LazyListState = rememberLazyListState()
 ) {
     if (tracks.isEmpty()) {
         Column(
@@ -89,35 +95,53 @@ fun TrackListBody(
         return
     }
 
-    LazyColumn(
-        modifier = Modifier
-            .fillMaxSize()
-            .testTag("library_track_list")
-    ) {
-        items(
-            items = tracks,
-            key = { it.id },
-            contentType = { "track" }
-        ) { track ->
-            TrackRowItem(
-                track = track,
-                isActive = track.id == currentTrackId,
-                isFavorite = track.id in favoriteIds,
-                onClick = { onPlayTrack(track) },
-                onAddToPlaylist = { onAddToPlaylist(track) },
-                onToggleFavorite = { onToggleFavorite(track) },
-                onShowDetails = { onShowDetails(track) },
-                onHideTrack = { onHideTrack(track) },
-                onDeleteTrack = { onDeleteTrack(track) },
-                onPlayNext = { onPlayNext(track) },
-                onAddToQueue = { onAddToQueue(track) },
-                onRemoveFromPlaylist = onRemoveFromPlaylist?.let { rem -> { rem(track) } }
-            )
-            HorizontalDivider(
-                color = MaterialTheme.colorScheme.outline.copy(alpha = 0.6f),
-                thickness = 0.7.dp
-            )
+    Box(modifier = Modifier.fillMaxSize()) {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .fillMaxSize()
+                .testTag("library_track_list")
+        ) {
+            items(
+                items = tracks,
+                key = { it.id },
+                contentType = { "track" }
+            ) { track ->
+                TrackRowItem(
+                    track = track,
+                    isActive = track.id == currentTrackId,
+                    isFavorite = track.id in favoriteIds,
+                    onClick = onPlayTrack,
+                    onAddToPlaylist = onAddToPlaylist,
+                    onToggleFavorite = onToggleFavorite,
+                    onShareTrack = onShareTrack,
+                    onShowDetails = onShowDetails,
+                    onHideTrack = onHideTrack,
+                    onDeleteTrack = onDeleteTrack,
+                    onPlayNext = onPlayNext,
+                    onAddToQueue = onAddToQueue,
+                    onRemoveFromPlaylist = onRemoveFromPlaylist
+                )
+                HorizontalDivider(
+                    color = MaterialTheme.colorScheme.outline.copy(alpha = 0.6f),
+                    thickness = 0.7.dp
+                )
+            }
         }
+        LazyListFastScrollbar(
+            listState = listState,
+            itemCount = tracks.size,
+            previewForIndex = { idx ->
+                tracks.getOrNull(idx)?.let { t ->
+                    FastScrollPreviewItem(
+                        title = t.title,
+                        uriString = t.uriString,
+                        albumId = t.albumId,
+                        lastModifiedMs = t.lastModifiedMs
+                    )
+                }
+            }
+        )
     }
 }
 
@@ -126,15 +150,16 @@ fun TrackRowItem(
     track: TrackEntity,
     isActive: Boolean,
     isFavorite: Boolean,
-    onClick: () -> Unit,
-    onAddToPlaylist: () -> Unit,
-    onToggleFavorite: () -> Unit,
-    onShowDetails: () -> Unit,
-    onHideTrack: () -> Unit,
-    onDeleteTrack: () -> Unit,
-    onPlayNext: () -> Unit,
-    onAddToQueue: () -> Unit,
-    onRemoveFromPlaylist: (() -> Unit)? = null
+    onClick: (TrackEntity) -> Unit,
+    onAddToPlaylist: (TrackEntity) -> Unit,
+    onToggleFavorite: (TrackEntity) -> Unit,
+    onShareTrack: (TrackEntity) -> Unit,
+    onShowDetails: (TrackEntity) -> Unit,
+    onHideTrack: (TrackEntity) -> Unit,
+    onDeleteTrack: (TrackEntity) -> Unit,
+    onPlayNext: (TrackEntity) -> Unit,
+    onAddToQueue: (TrackEntity) -> Unit,
+    onRemoveFromPlaylist: ((TrackEntity) -> Unit)? = null
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
 
@@ -142,7 +167,7 @@ fun TrackRowItem(
         modifier = Modifier
             .fillMaxWidth()
             .defaultMinSize(minHeight = 72.dp)
-            .clickable(onClick = onClick)
+            .clickable { onClick(track) }
             .padding(start = 14.dp, end = 6.dp, top = 10.dp, bottom = 10.dp)
             .testTag("track_row_${track.id}"),
         verticalAlignment = Alignment.CenterVertically
@@ -150,6 +175,7 @@ fun TrackRowItem(
         TrackArtworkBox(
             uriString = track.uriString,
             albumId = track.albumId,
+            lastModifiedMs = track.lastModifiedMs,
             size = 50.dp,
             cornerRadius = 4.dp,
             isActive = isActive
@@ -206,7 +232,7 @@ fun TrackRowItem(
                     leadingIcon = { Icon(Icons.AutoMirrored.Rounded.PlaylistAdd, contentDescription = null) },
                     onClick = {
                         menuExpanded = false
-                        onAddToPlaylist()
+                        onAddToPlaylist(track)
                     },
                     modifier = Modifier.testTag("menu_add_to_playlist_${track.id}")
                 )
@@ -220,16 +246,25 @@ fun TrackRowItem(
                     },
                     onClick = {
                         menuExpanded = false
-                        onToggleFavorite()
+                        onToggleFavorite(track)
                     },
                     modifier = Modifier.testTag("menu_favorite_${track.id}")
+                )
+                DropdownMenuItem(
+                    text = { Text("Share") },
+                    leadingIcon = { Icon(Icons.Rounded.Share, contentDescription = null) },
+                    onClick = {
+                        menuExpanded = false
+                        onShareTrack(track)
+                    },
+                    modifier = Modifier.testTag("menu_share_${track.id}")
                 )
                 DropdownMenuItem(
                     text = { Text("Details") },
                     leadingIcon = { Icon(Icons.Rounded.Info, contentDescription = null) },
                     onClick = {
                         menuExpanded = false
-                        onShowDetails()
+                        onShowDetails(track)
                     },
                     modifier = Modifier.testTag("menu_details_${track.id}")
                 )
@@ -238,7 +273,7 @@ fun TrackRowItem(
                     leadingIcon = { Icon(Icons.Rounded.VisibilityOff, contentDescription = null) },
                     onClick = {
                         menuExpanded = false
-                        onHideTrack()
+                        onHideTrack(track)
                     },
                     modifier = Modifier.testTag("menu_hide_${track.id}")
                 )
@@ -249,7 +284,7 @@ fun TrackRowItem(
                     },
                     onClick = {
                         menuExpanded = false
-                        onDeleteTrack()
+                        onDeleteTrack(track)
                     },
                     modifier = Modifier.testTag("menu_delete_${track.id}")
                 )
@@ -260,7 +295,7 @@ fun TrackRowItem(
                         leadingIcon = { Icon(Icons.Rounded.PlaylistRemove, contentDescription = null) },
                         onClick = {
                             menuExpanded = false
-                            onRemoveFromPlaylist()
+                            onRemoveFromPlaylist(track)
                         }
                     )
                 }
@@ -270,7 +305,7 @@ fun TrackRowItem(
                     leadingIcon = { Icon(Icons.AutoMirrored.Rounded.PlaylistPlay, contentDescription = null) },
                     onClick = {
                         menuExpanded = false
-                        onPlayNext()
+                        onPlayNext(track)
                     }
                 )
                 DropdownMenuItem(
@@ -278,7 +313,7 @@ fun TrackRowItem(
                     leadingIcon = { Icon(Icons.AutoMirrored.Rounded.QueueMusic, contentDescription = null) },
                     onClick = {
                         menuExpanded = false
-                        onAddToQueue()
+                        onAddToQueue(track)
                     }
                 )
             }
@@ -294,9 +329,11 @@ fun PlaylistsTabBody(
     onOpenFavorites: () -> Unit,
     onOpenPlaylist: (PlaylistUiModel) -> Unit,
     onRenamePlaylist: (PlaylistEntity) -> Unit,
-    onDeletePlaylist: (PlaylistEntity) -> Unit
+    onDeletePlaylist: (PlaylistEntity) -> Unit,
+    listState: LazyListState = rememberLazyListState()
 ) {
     LazyColumn(
+        state = listState,
         modifier = Modifier
             .fillMaxSize()
             .testTag("playlists_list")
@@ -447,7 +484,8 @@ fun FolderListBody(
     folders: List<FolderGroup>,
     onSelectFolder: (FolderGroup) -> Unit,
     onScan: () -> Unit,
-    onBackToLibrary: () -> Unit
+    onBackToLibrary: () -> Unit,
+    listState: LazyListState = rememberLazyListState()
 ) {
     Column(modifier = Modifier.fillMaxSize()) {
         Row(
@@ -481,52 +519,72 @@ fun FolderListBody(
                 }
             }
         } else {
-            LazyColumn(modifier = Modifier.fillMaxSize().testTag("folders_list")) {
-                items(folders, key = { it.folderPath }, contentType = { "folder" }) { folder ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .defaultMinSize(minHeight = 72.dp)
-                            .clickable { onSelectFolder(folder) }
-                            .padding(horizontal = 14.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Box(
-                            contentAlignment = Alignment.Center,
+            Box(modifier = Modifier.fillMaxSize()) {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.fillMaxSize().testTag("folders_list")
+                ) {
+                    items(folders, key = { it.folderPath }, contentType = { "folder" }) { folder ->
+                        Row(
                             modifier = Modifier
-                                .size(50.dp)
-                                .clip(RoundedCornerShape(4.dp))
-                                .background(MaterialTheme.colorScheme.surfaceVariant)
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 72.dp)
+                                .clickable { onSelectFolder(folder) }
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Folder,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(26.dp)
-                            )
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(50.dp)
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Folder,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(26.dp)
+                                )
+                            }
+                            Column(
+                                modifier = Modifier.weight(1f).padding(start = 14.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = folder.folderName,
+                                    style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.5.sp),
+                                    color = MaterialTheme.colorScheme.onBackground,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "${folder.tracks.size} song(s) • ${folder.folderPath}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
-                        Column(
-                            modifier = Modifier.weight(1f).padding(start = 14.dp),
-                            verticalArrangement = Arrangement.spacedBy(2.dp)
-                        ) {
-                            Text(
-                                text = folder.folderName,
-                                style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.5.sp),
-                                color = MaterialTheme.colorScheme.onBackground,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = "${folder.tracks.size} song(s) • ${folder.folderPath}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.6f), thickness = 0.7.dp)
+                    }
+                }
+                LazyListFastScrollbar(
+                    listState = listState,
+                    itemCount = folders.size,
+                    previewForIndex = { idx ->
+                        folders.getOrNull(idx)?.let { f ->
+                            val rep = f.tracks.firstOrNull()
+                            FastScrollPreviewItem(
+                                title = f.folderName,
+                                uriString = rep?.uriString,
+                                albumId = rep?.albumId ?: 0L,
+                                lastModifiedMs = rep?.lastModifiedMs ?: 0L
                             )
                         }
                     }
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.6f), thickness = 0.7.dp)
-                }
+                )
             }
         }
     }
@@ -539,7 +597,8 @@ fun GroupListBody(
     emptyMessage: String,
     onSelectGroup: (MediaGroup) -> Unit,
     onScan: () -> Unit,
-    onImport: () -> Unit
+    onImport: () -> Unit,
+    listState: LazyListState = rememberLazyListState()
 ) {
     if (groups.isEmpty()) {
         Column(
@@ -557,44 +616,62 @@ fun GroupListBody(
         return
     }
 
-    LazyColumn(modifier = Modifier.fillMaxSize()) {
-        items(groups, key = { it.name }, contentType = { "group" }) { group ->
-            val rep = group.tracks.firstOrNull()
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .defaultMinSize(minHeight = 72.dp)
-                    .clickable { onSelectGroup(group) }
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                TrackArtworkBox(
-                    uriString = rep?.uriString,
-                    albumId = rep?.albumId ?: 0L,
-                    size = 50.dp,
-                    cornerRadius = 4.dp,
-                    fallbackIcon = if (isAlbum) Icons.Rounded.Album else Icons.Rounded.Person
-                )
-                Column(
-                    modifier = Modifier.weight(1f).padding(start = 14.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp)
+    Box(modifier = Modifier.fillMaxSize()) {
+        LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
+            items(groups, key = { it.name }, contentType = { "group" }) { group ->
+                val rep = group.tracks.firstOrNull()
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 72.dp)
+                        .clickable { onSelectGroup(group) }
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = group.name,
-                        style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.5.sp, fontWeight = FontWeight.Normal),
-                        color = MaterialTheme.colorScheme.onBackground,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                    TrackArtworkBox(
+                        uriString = rep?.uriString,
+                        albumId = rep?.albumId ?: 0L,
+                        lastModifiedMs = rep?.lastModifiedMs ?: 0L,
+                        size = 50.dp,
+                        cornerRadius = 4.dp,
+                        fallbackIcon = if (isAlbum) Icons.Rounded.Album else Icons.Rounded.Person
                     )
-                    Text(
-                        text = "${group.tracks.size} song(s)",
-                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    Column(
+                        modifier = Modifier.weight(1f).padding(start = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = group.name,
+                            style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.5.sp, fontWeight = FontWeight.Normal),
+                            color = MaterialTheme.colorScheme.onBackground,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "${group.tracks.size} song(s)",
+                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.6f), thickness = 0.7.dp)
+            }
+        }
+        LazyListFastScrollbar(
+            listState = listState,
+            itemCount = groups.size,
+            previewForIndex = { idx ->
+                groups.getOrNull(idx)?.let { g ->
+                    val rep = g.tracks.firstOrNull()
+                    FastScrollPreviewItem(
+                        title = g.name,
+                        uriString = rep?.uriString,
+                        albumId = rep?.albumId ?: 0L,
+                        lastModifiedMs = rep?.lastModifiedMs ?: 0L
                     )
                 }
             }
-            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.6f), thickness = 0.7.dp)
-        }
+        )
     }
 }
 
@@ -608,12 +685,14 @@ fun DrillDownTrackList(
     onPlayTrack: (TrackEntity) -> Unit,
     onAddToPlaylist: (TrackEntity) -> Unit,
     onToggleFavorite: (TrackEntity) -> Unit,
+    onShareTrack: (TrackEntity) -> Unit,
     onShowDetails: (TrackEntity) -> Unit,
     onHideTrack: (TrackEntity) -> Unit,
     onDeleteTrack: (TrackEntity) -> Unit,
     onPlayNext: (TrackEntity) -> Unit,
     onAddToQueue: (TrackEntity) -> Unit,
-    onRemoveFromPlaylist: ((TrackEntity) -> Unit)? = null
+    onRemoveFromPlaylist: ((TrackEntity) -> Unit)? = null,
+    listState: LazyListState = rememberLazyListState()
 ) {
     Column(modifier = Modifier.fillMaxSize()) {
         Row(
@@ -640,24 +719,41 @@ fun DrillDownTrackList(
                 Text("No songs here yet.", color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         } else {
-            LazyColumn(modifier = Modifier.fillMaxSize()) {
-                items(tracks, key = { it.id }, contentType = { "track" }) { track ->
-                    TrackRowItem(
-                        track = track,
-                        isActive = track.id == currentTrackId,
-                        isFavorite = track.id in favoriteIds,
-                        onClick = { onPlayTrack(track) },
-                        onAddToPlaylist = { onAddToPlaylist(track) },
-                        onToggleFavorite = { onToggleFavorite(track) },
-                        onShowDetails = { onShowDetails(track) },
-                        onHideTrack = { onHideTrack(track) },
-                        onDeleteTrack = { onDeleteTrack(track) },
-                        onPlayNext = { onPlayNext(track) },
-                        onAddToQueue = { onAddToQueue(track) },
-                        onRemoveFromPlaylist = onRemoveFromPlaylist?.let { rem -> { rem(track) } }
-                    )
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.6f), thickness = 0.7.dp)
+            Box(modifier = Modifier.fillMaxSize()) {
+                LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
+                    items(tracks, key = { it.id }, contentType = { "track" }) { track ->
+                        TrackRowItem(
+                            track = track,
+                            isActive = track.id == currentTrackId,
+                            isFavorite = track.id in favoriteIds,
+                            onClick = onPlayTrack,
+                            onAddToPlaylist = onAddToPlaylist,
+                            onToggleFavorite = onToggleFavorite,
+                            onShareTrack = onShareTrack,
+                            onShowDetails = onShowDetails,
+                            onHideTrack = onHideTrack,
+                            onDeleteTrack = onDeleteTrack,
+                            onPlayNext = onPlayNext,
+                            onAddToQueue = onAddToQueue,
+                            onRemoveFromPlaylist = onRemoveFromPlaylist
+                        )
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.6f), thickness = 0.7.dp)
+                    }
                 }
+                LazyListFastScrollbar(
+                    listState = listState,
+                    itemCount = tracks.size,
+                    previewForIndex = { idx ->
+                        tracks.getOrNull(idx)?.let { t ->
+                            FastScrollPreviewItem(
+                                title = t.title,
+                                uriString = t.uriString,
+                                albumId = t.albumId,
+                                lastModifiedMs = t.lastModifiedMs
+                            )
+                        }
+                    }
+                )
             }
         }
     }
@@ -667,7 +763,9 @@ fun DrillDownTrackList(
 fun MiniPlayerStrip(
     state: MiniPlayerState,
     onOpenPlayer: () -> Unit,
-    onTogglePlay: () -> Unit
+    onTogglePlay: () -> Unit,
+    onDragOpenDelta: ((Float) -> Unit)? = null,
+    onDragOpenEnd: ((shouldOpen: Boolean, velocityY: Float) -> Unit)? = null
 ) {
     val track = state.currentTrack ?: return
     var totalDragY by remember { mutableFloatStateOf(0f) }
@@ -676,20 +774,33 @@ fun MiniPlayerStrip(
         color = MaterialTheme.colorScheme.surface,
         modifier = Modifier
             .fillMaxWidth()
-            .pointerInput(Unit) {
+            .pointerInput(onDragOpenDelta, onDragOpenEnd) {
+                val velocityTracker = VelocityTracker()
                 detectVerticalDragGestures(
-                    onDragStart = { totalDragY = 0f },
+                    onDragStart = {
+                        totalDragY = 0f
+                        velocityTracker.resetTracking()
+                    },
                     onDragEnd = {
-                        if (totalDragY < -48f) {
+                        val velY = velocityTracker.calculateVelocity().y
+                        val shouldOpen = totalDragY < -52f || velY < -650f
+                        if (onDragOpenEnd != null) {
+                            onDragOpenEnd(shouldOpen, velY)
+                        } else if (shouldOpen) {
                             onOpenPlayer()
                         }
                         totalDragY = 0f
                     },
-                    onDragCancel = { totalDragY = 0f },
+                    onDragCancel = {
+                        onDragOpenEnd?.invoke(false, 0f)
+                        totalDragY = 0f
+                    },
                     onVerticalDrag = { change, dragAmount ->
                         if (dragAmount < 0f || totalDragY < 0f) {
                             change.consume()
-                            totalDragY += dragAmount
+                            velocityTracker.addPosition(change.uptimeMillis, change.position)
+                            totalDragY = (totalDragY + dragAmount).coerceAtMost(0f)
+                            onDragOpenDelta?.invoke(totalDragY)
                         }
                     }
                 )
@@ -709,6 +820,7 @@ fun MiniPlayerStrip(
                 TrackArtworkBox(
                     uriString = track.uriString,
                     albumId = track.albumId,
+                    lastModifiedMs = track.lastModifiedMs,
                     size = 44.dp,
                     cornerRadius = 5.dp,
                     isActive = true

@@ -84,6 +84,9 @@ void EffectsChain::reset() {
     preDelayPos_ = 0;
     hpfInL_ = hpfOutL_ = 0.0f;
     hpfInR_ = hpfOutR_ = 0.0f;
+    normRmsSq_ = 0.0f;
+    normCurrentGain_ = 1.0f;
+    lastNormalizationGainDb_.store(0.0f);
     limiterEnv_ = 0.0f;
     lastGainReductionDb_.store(0.0f);
     lastOutputPeak_.store(0.0f);
@@ -112,6 +115,52 @@ void EffectsChain::processStereoInterleaved(float* buffer, int numFrames) {
     const float tgtWet = targetParams_.enabled ? targetParams_.wet : 0.0f;
     const float tgtPreDelaySamples = targetParams_.preDelayMs * 0.001f * static_cast<float>(sampleRate_);
     const bool reverbActive = targetParams_.enabled || curWet_ > 0.0005f;
+    const bool normEnabled = normalizationEnabled_.load();
+
+    // First pass (when normalization is enabled and signal isn't silence):
+    // measure gated block RMS & headroom so slow loudness adjustment preserves musical transients.
+    float prevNormGain = normCurrentGain_;
+    float nextNormGain = 1.0f;
+    if (normEnabled) {
+        double energy = 0.0;
+        float blockPeak = 0.0f;
+        for (int i = 0; i < numFrames; ++i) {
+            const float l = buffer[i * 2];
+            const float r = buffer[i * 2 + 1];
+            energy += static_cast<double>(l) * l + static_cast<double>(r) * r;
+            blockPeak = std::max(blockPeak, std::max(std::abs(l), std::abs(r)));
+        }
+        const float blockRmsSq = static_cast<float>(energy / std::max(1, numFrames * 2));
+        // Absolute gate (-46 dBFS RMS) prevents noise-floor pumping during quiet intros/pauses
+        constexpr float kGateRmsSq = 2.5e-5f;
+        // Target comfortable playback loudness: -15.5 dBFS RMS (~0.168 RMS), bounded [+4.5 dB .. -6.0 dB]
+        constexpr float kTargetRms = 0.168f;
+        constexpr float kMaxNormGain = 1.68f; // +4.5 dB gentle lift for quiet recordings
+        constexpr float kMinNormGain = 0.50f; // -6.0 dB trim for overly hot clipped masters
+
+        float targetGain = normCurrentGain_;
+        if (blockRmsSq > kGateRmsSq) {
+            const float rmsTrackAlpha = clampf(static_cast<float>(numFrames) / static_cast<float>(sampleRate_ * 1.4), 0.004f, 0.08f);
+            normRmsSq_ = (normRmsSq_ <= 0.0f)
+                ? blockRmsSq
+                : (normRmsSq_ + rmsTrackAlpha * (blockRmsSq - normRmsSq_));
+            const float estRms = std::sqrt(std::max(normRmsSq_, 1e-8f));
+            const float desiredGain = kTargetRms / estRms;
+            // Respect peak headroom below -0.5 dBFS (0.94f) so normalization never pushes transients into clipping
+            const float peakSafeGain = (blockPeak > 1e-4f) ? std::min(kMaxNormGain, 0.94f / blockPeak) : kMaxNormGain;
+            targetGain = clampf(desiredGain, kMinNormGain, std::max(1.0f, peakSafeGain));
+        }
+
+        const float gainSmooth = clampf(static_cast<float>(numFrames) / static_cast<float>(sampleRate_ * 0.45), 0.01f, 0.15f);
+        nextNormGain = prevNormGain + gainSmooth * (targetGain - prevNormGain);
+        normCurrentGain_ = nextNormGain;
+        lastNormalizationGainDb_.store(20.0f * std::log10(std::max(1e-4f, nextNormGain)));
+    } else {
+        nextNormGain = 1.0f;
+        normCurrentGain_ = 1.0f;
+        normRmsSq_ = 0.0f;
+        lastNormalizationGainDb_.store(0.0f);
+    }
 
     // Fast transparent stereo-linked peak limiter constants:
     // Zero attenuation below -0.5 dBFS (0.944); smooth peak control targeting -0.15 dBFS (0.983)
@@ -120,10 +169,15 @@ void EffectsChain::processStereoInterleaved(float* buffer, int numFrames) {
 
     float minGainSeen = 1.0f;
     float maxPeakSeen = 0.0f;
+    const float invFrames = 1.0f / static_cast<float>(std::max(1, numFrames));
+    const bool limiterActive = limiterEnabled_.load();
 
     for (int i = 0; i < numFrames; ++i) {
-        float l = buffer[i * 2];
-        float r = buffer[i * 2 + 1];
+        const float nGain = normEnabled
+            ? (prevNormGain + (nextNormGain - prevNormGain) * (static_cast<float>(i + 1) * invFrames))
+            : 1.0f;
+        float l = buffer[i * 2] * nGain;
+        float r = buffer[i * 2 + 1] * nGain;
 
         if (reverbActive) {
             curWet_ += smoothAlpha_ * (tgtWet - curWet_);
@@ -185,26 +239,28 @@ void EffectsChain::processStereoInterleaved(float* buffer, int numFrames) {
             r = r * dryGain + finalWetR * wetMixGain;
         }
 
-        // Transparent stereo-linked peak limiter:
-        // Completely bypassed (gain = 1.0) whenever signal stays below -0.5 dBFS (0.944f).
-        const float linkedAbs = std::max(std::abs(l), std::abs(r));
-        if (linkedAbs > limiterEnv_) {
-            limiterEnv_ = limiterAttackCoeff_ * limiterEnv_ + (1.0f - limiterAttackCoeff_) * linkedAbs;
-        } else {
-            limiterEnv_ = limiterReleaseCoeff_ * limiterEnv_ + (1.0f - limiterReleaseCoeff_) * linkedAbs;
-        }
-
         float gain = 1.0f;
-        if (limiterEnv_ > kLimiterThreshold) {
-            const float over = limiterEnv_ - kLimiterThreshold;
-            const float allowed = kLimiterThreshold + over * 0.25f;
-            gain = std::min(1.0f, kLimiterCeiling / std::max(kLimiterCeiling, allowed * (kLimiterCeiling / std::max(kLimiterCeiling, limiterEnv_))));
-            // Keep instant peak strictly bounded smoothly
-            const float targetGain = kLimiterCeiling / limiterEnv_;
-            if (targetGain < gain) gain = targetGain;
-        }
+        if (limiterActive) {
+            // Transparent stereo-linked peak limiter:
+            // Completely bypassed (gain = 1.0) whenever signal stays below -0.5 dBFS (0.944f).
+            const float linkedAbs = std::max(std::abs(l), std::abs(r));
+            if (linkedAbs > limiterEnv_) {
+                limiterEnv_ = limiterAttackCoeff_ * limiterEnv_ + (1.0f - limiterAttackCoeff_) * linkedAbs;
+            } else {
+                limiterEnv_ = limiterReleaseCoeff_ * limiterEnv_ + (1.0f - limiterReleaseCoeff_) * linkedAbs;
+            }
 
-        if (gain < minGainSeen) minGainSeen = gain;
+            if (limiterEnv_ > kLimiterThreshold) {
+                const float over = limiterEnv_ - kLimiterThreshold;
+                const float allowed = kLimiterThreshold + over * 0.25f;
+                gain = std::min(1.0f, kLimiterCeiling / std::max(kLimiterCeiling, allowed * (kLimiterCeiling / std::max(kLimiterCeiling, limiterEnv_))));
+                const float targetGain = kLimiterCeiling / limiterEnv_;
+                if (targetGain < gain) gain = targetGain;
+            }
+            if (gain < minGainSeen) minGainSeen = gain;
+        } else {
+            limiterEnv_ = 0.0f;
+        }
 
         float outL = softLimitCeiling(l * gain);
         float outR = softLimitCeiling(r * gain);

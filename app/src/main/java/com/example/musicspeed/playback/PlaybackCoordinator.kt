@@ -122,6 +122,9 @@ class PlaybackCoordinator(
     private var usingAudioTrackFallback = false
     private var fallbackAudioTrackJob: Job? = null
     private var currentSettings = AppSettings()
+    private var isNativeSessionInitialized = false
+    private var persistDspJob: Job? = null
+    private var lastDspNotifMs = 0L
 
     private var onServiceMetadataChanged: ((TrackEntity?, Boolean, Long, Float) -> Unit)? = null
 
@@ -145,19 +148,47 @@ class PlaybackCoordinator(
                     stopAtOption = initial.stopAtOption
                 )
             }
-            pushDspToNative(restoredDsp)
             if (initial.playbackMode == PlaybackMode.STOP_AT && initial.stopAtOption.minutes > 0) {
                 armStopAtTimer(initial.stopAtOption)
             }
 
             settingsRepo.settingsFlow.drop(1).collect { s ->
+                val engineChanged =
+                    s.audioQualityMode != currentSettings.audioQualityMode ||
+                    s.smoothTransitions != currentSettings.smoothTransitions ||
+                    s.limiterEnabled != currentSettings.limiterEnabled ||
+                    s.loudnessNormalizationEnabled != currentSettings.loudnessNormalizationEnabled
                 currentSettings = s
+                if (engineChanged && isNativeSessionInitialized) {
+                    pushEngineQualityToNative(s)
+                }
             }
         }
     }
 
     fun attachServiceCallback(callback: (TrackEntity?, Boolean, Long, Float) -> Unit) {
         onServiceMetadataChanged = callback
+    }
+
+    fun isBackgroundPlaybackEnabled(): Boolean = currentSettings.backgroundPlaybackEnabled
+
+    fun releaseForTaskRemoval() {
+        loadGeneration.incrementAndGet()
+        activeLoadJob?.cancel()
+        activeStreamJob?.cancel()
+        activeWaveformJob?.cancel()
+        persistDspJob?.cancel()
+        cancelStopAtTimer()
+        stopPositionTicker()
+        stopFallbackAudioTrack()
+        if (isNativeSessionInitialized) {
+            NativeAudioEngine.stop()
+            NativeAudioEngine.clearTrack()
+            NativeAudioEngine.close()
+            isNativeSessionInitialized = false
+        }
+        _positionMs.value = 0L
+        _uiState.update { it.copy(isLoadingTrack = false, isPlaying = false) }
     }
 
     private fun ensureServiceStarted() {
@@ -298,6 +329,7 @@ class PlaybackCoordinator(
                     val oboeReady = withContext(Dispatchers.IO) {
                         NativeAudioEngine.init(0, 0)
                     }
+                    isNativeSessionInitialized = true
                     val targetSampleRate = if (oboeReady) {
                         NativeAudioEngine.getStreamSampleRate()
                     } else {
@@ -307,6 +339,7 @@ class PlaybackCoordinator(
                     val effectiveDurationMs = if (meta.durationMs > 0L) meta.durationMs else track.durationMs
                     val estFrames = ((effectiveDurationMs / 1000.0) * targetSampleRate).toLong().coerceAtLeast(0L)
                     NativeAudioEngine.beginStreamingTrack(targetSampleRate, estFrames)
+                    pushEngineQualityToNative(currentSettings)
                     pushDspToNative(_uiState.value.dspState)
 
                     val controller = StreamingDecodeController()
@@ -322,7 +355,9 @@ class PlaybackCoordinator(
                                 targetSampleRate = targetSampleRate,
                                 controller = controller,
                                 shouldPauseProduction = {
-                                    NativeAudioEngine.getBufferedAheadMs() > 14_000.0
+                                    val tempoRatio = (_uiState.value.dspState.tempoPercent / 100.0).coerceAtLeast(1.0)
+                                    val highWaterMs = (14_000.0 * tempoRatio).coerceAtMost(21_000.0)
+                                    NativeAudioEngine.getBufferedAheadMs() > highWaterMs
                                 },
                                 onMetadata = { durMs, _ ->
                                     if (loadGeneration.get() == myGen && durMs > 0L) {
@@ -435,7 +470,7 @@ class PlaybackCoordinator(
         activeWaveformJob?.cancel()
         activeWaveformJob = scope.launch(Dispatchers.IO) {
             val waveformDir = File(context.filesDir, "waveforms").apply { mkdirs() }
-            val peaksFile = File(waveformDir, "${track.id.hashCode()}.peaks")
+            val peaksFile = File(waveformDir, "${track.id.hashCode()}_${track.lastModifiedMs}.peaks")
             val cached = AudioDecoder.loadPeaksFromFile(peaksFile)
             val peaks = cached ?: AudioDecoder.extractFastWaveformPeaks(context, track.uriString, 96).also {
                 AudioDecoder.savePeaksToFile(peaksFile, it)
@@ -792,8 +827,14 @@ class PlaybackCoordinator(
             reverbParams = rp
         )
         _uiState.update { it.copy(dspState = clamped) }
-        pushDspToNative(clamped)
-        scope.launch {
+        if (isNativeSessionInitialized) {
+            pushDspToNative(clamped)
+        }
+
+        // Debounce DataStore disk persistence so 60fps slider drags never stall IO
+        persistDspJob?.cancel()
+        persistDspJob = scope.launch {
+            delay(250L)
             settingsRepo.updateSettings {
                 it.copy(
                     tempoPercent = clamped.tempoPercent,
@@ -805,7 +846,12 @@ class PlaybackCoordinator(
                 )
             }
         }
-        notifyService()
+
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastDspNotifMs >= 220L) {
+            lastDspNotifMs = now
+            notifyService()
+        }
     }
 
     private fun pushDspToNative(s: AudioProcessingState) {
@@ -819,6 +865,15 @@ class PlaybackCoordinator(
             roomSize = rp.roomSize,
             preDelayMs = rp.preDelayMs,
             lowCutHz = rp.lowCutHz
+        )
+    }
+
+    private fun pushEngineQualityToNative(s: AppSettings) {
+        NativeAudioEngine.setEngineQualitySettings(
+            qualityMode = s.audioQualityMode.nativeMode,
+            smoothTransitions = s.smoothTransitions,
+            limiterEnabled = s.limiterEnabled,
+            normalizationEnabled = s.loudnessNormalizationEnabled
         )
     }
 }

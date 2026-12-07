@@ -1,29 +1,37 @@
 package com.example.musicspeed.feature
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import com.example.musicspeed.feature.library.LibraryScreen
 import com.example.musicspeed.feature.player.PlayerScreen
+import com.example.musicspeed.feature.settings.SettingsScreen
+import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 
 @Serializable object RouteLibrary
-@Serializable object RoutePlayer
+@Serializable object RouteSettings
 
 @Composable
 fun MusicSpeedAppShell(
@@ -32,6 +40,43 @@ fun MusicSpeedAppShell(
     val navController = rememberNavController()
     val statusMsg by viewModel.statusMessage.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
+
+    var isPlayerVisible by rememberSaveable { mutableStateOf(false) }
+    var containerHeightPx by remember { mutableFloatStateOf(1800f) }
+    val playerExpandProgress = remember {
+        Animatable(if (isPlayerVisible) 1f else 0f)
+    }
+
+    fun openPlayerSmoothly(velocityY: Float = 0f) {
+        isPlayerVisible = true
+        scope.launch {
+            val initVel = (-velocityY / containerHeightPx.coerceAtLeast(600f)).coerceIn(-4f, 4f)
+            playerExpandProgress.animateTo(
+                targetValue = 1f,
+                initialVelocity = initVel,
+                animationSpec = spring(
+                    dampingRatio = 0.88f,
+                    stiffness = Spring.StiffnessMediumLow
+                )
+            )
+        }
+    }
+
+    fun closePlayerSmoothly(velocityY: Float = 0f) {
+        scope.launch {
+            val initVel = (-velocityY / containerHeightPx.coerceAtLeast(600f)).coerceIn(-4f, 4f)
+            playerExpandProgress.animateTo(
+                targetValue = 0f,
+                initialVelocity = initVel,
+                animationSpec = spring(
+                    dampingRatio = 0.92f,
+                    stiffness = Spring.StiffnessMedium
+                )
+            )
+            isPlayerVisible = false
+        }
+    }
 
     LaunchedEffect(statusMsg) {
         statusMsg?.let { msg ->
@@ -40,7 +85,13 @@ fun MusicSpeedAppShell(
         }
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .onSizeChanged { sz ->
+                if (sz.height > 0) containerHeightPx = sz.height.toFloat()
+            }
+    ) {
         NavHost(
             navController = navController,
             startDestination = RouteLibrary,
@@ -49,34 +100,91 @@ fun MusicSpeedAppShell(
             composable<RouteLibrary> {
                 LibraryScreen(
                     viewModel = viewModel,
-                    onOpenPlayer = {
-                        navController.navigate(RoutePlayer) {
+                    onOpenPlayer = { openPlayerSmoothly(0f) },
+                    onOpenSettings = {
+                        isPlayerVisible = false
+                        scope.launch { playerExpandProgress.snapTo(0f) }
+                        navController.navigate(RouteSettings) {
                             launchSingleTop = true
+                        }
+                    },
+                    onDragPlayerOpenDelta = { deltaUpY ->
+                        if (containerHeightPx > 0f) {
+                            isPlayerVisible = true
+                            val frac = ((-deltaUpY) / containerHeightPx).coerceIn(0f, 1f)
+                            scope.launch { playerExpandProgress.snapTo(frac) }
+                        }
+                    },
+                    onDragPlayerOpenEnd = { shouldOpen, velY ->
+                        if (shouldOpen || playerExpandProgress.value > 0.16f) {
+                            openPlayerSmoothly(velY)
+                        } else {
+                            closePlayerSmoothly(velY)
                         }
                     }
                 )
             }
 
-            composable<RoutePlayer>(
-                enterTransition = { slideInVertically { it } },
-                exitTransition = { slideOutVertically { it } },
-                popEnterTransition = { slideInVertically { it } },
-                popExitTransition = { slideOutVertically { it } }
-            ) {
-                BackHandler {
-                    if (!navController.popBackStack()) {
-                        navController.navigate(RouteLibrary) { launchSingleTop = true }
-                    }
+            composable<RouteSettings>(
+                enterTransition = {
+                    slideInHorizontally(
+                        animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing),
+                        initialOffsetX = { it / 3 }
+                    ) + fadeIn(tween(220))
+                },
+                exitTransition = {
+                    slideOutHorizontally(
+                        animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+                        targetOffsetX = { it / 3 }
+                    ) + fadeOut(tween(180))
+                },
+                popEnterTransition = {
+                    slideInHorizontally(
+                        animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing),
+                        initialOffsetX = { -it / 4 }
+                    ) + fadeIn(tween(200))
+                },
+                popExitTransition = {
+                    slideOutHorizontally(
+                        animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing),
+                        targetOffsetX = { it }
+                    ) + fadeOut(tween(200))
                 }
-                PlayerScreen(
+            ) {
+                SettingsScreen(
                     viewModel = viewModel,
-                    onMinimizeToLibrary = {
-                        if (!navController.popBackStack()) {
-                            navController.navigate(RouteLibrary) { launchSingleTop = true }
-                        }
-                    }
+                    onBack = { navController.popBackStack() }
                 )
             }
+        }
+
+        if (isPlayerVisible || playerExpandProgress.value > 0.005f) {
+            BackHandler {
+                closePlayerSmoothly(0f)
+            }
+            PlayerScreen(
+                viewModel = viewModel,
+                onMinimizeToLibrary = { closePlayerSmoothly(0f) },
+                onDragMinimizeDelta = { deltaDownY ->
+                    if (containerHeightPx > 0f) {
+                        val frac = (1f - (deltaDownY / containerHeightPx)).coerceIn(0f, 1f)
+                        scope.launch { playerExpandProgress.snapTo(frac) }
+                    }
+                },
+                onDragMinimizeEnd = { shouldMinimize, velY ->
+                    if (shouldMinimize || playerExpandProgress.value < 0.84f) {
+                        closePlayerSmoothly(velY)
+                    } else {
+                        openPlayerSmoothly(velY)
+                    }
+                },
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        val p = playerExpandProgress.value
+                        translationY = (1f - p) * size.height
+                    }
+            )
         }
 
         SnackbarHost(

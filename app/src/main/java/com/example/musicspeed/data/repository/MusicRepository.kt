@@ -12,6 +12,7 @@ import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.util.Log
+import androidx.core.content.FileProvider
 import com.example.musicspeed.data.local.AppDatabase
 import com.example.musicspeed.data.local.entity.CustomReverbPresetEntity
 import com.example.musicspeed.data.local.entity.FavoriteEntity
@@ -121,8 +122,15 @@ class MusicRepository(
                 if (!activeMediaStoreUris.add(uriStr)) continue
 
                 val modMs = cursor.getLong(modCol) * 1000L
+                val sizeBytesPre = cursor.getLong(sizeCol).coerceAtLeast(0L)
+                val rawTitlePre = cursor.getString(titleCol)?.trim().orEmpty()
                 val existing = existingMap[uriStr]
-                if (existing != null && existing.lastModifiedMs == modMs && existing.folderName.isNotBlank()) {
+                if (existing != null &&
+                    existing.lastModifiedMs == modMs &&
+                    existing.sizeBytes == sizeBytesPre &&
+                    existing.folderName.isNotBlank() &&
+                    (rawTitlePre.isBlank() || existing.title == rawTitlePre)
+                ) {
                     continue
                 }
 
@@ -198,6 +206,36 @@ class MusicRepository(
             trackDao.upsertTracks(found)
         }
         found.size
+    }
+
+    /**
+     * Lightweight O(1) MediaStore version + audio count signature to skip redundant full scans
+     * on cold launch when the external audio library has not changed.
+     */
+    suspend fun getMediaStoreVersionSignature(): String? = withContext(Dispatchers.IO) {
+        runCatching {
+            val msVersion = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                MediaStore.getVersion(context, MediaStore.VOLUME_EXTERNAL)
+            } else {
+                MediaStore.getVersion(context)
+            }
+            val dbCount = trackDao.getAllTracksSnapshot().size
+            if (dbCount == 0) return@withContext null
+            "$msVersion:$dbCount"
+        }.getOrNull()
+    }
+
+    fun getShareableUri(track: TrackEntity): Uri? {
+        val parsed = runCatching { Uri.parse(track.uriString) }.getOrNull() ?: return null
+        return if (parsed.scheme == "file" && parsed.path != null) {
+            val file = File(parsed.path!!)
+            if (!file.exists()) return null
+            runCatching {
+                FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+            }.getOrNull()
+        } else {
+            parsed
+        }
     }
 
     private fun deriveFolderInfo(relativePath: String, dataPath: String): Pair<String, String> {

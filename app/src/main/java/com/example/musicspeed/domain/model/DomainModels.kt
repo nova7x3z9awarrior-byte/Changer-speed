@@ -36,6 +36,17 @@ enum class AppThemeMode(val displayName: String) {
     DARK_BLUE("Dark Blue")
 }
 
+@Serializable
+enum class AudioQualityMode(
+    val nativeMode: Int,
+    val displayName: String,
+    val description: String
+) {
+    POWER_SAVING(0, "Battery Saver", "Lighter CPU load & cooler operation during long sessions"),
+    BALANCED(1, "Balanced", "Split-block Signalsmith STFT for smooth high clarity"),
+    HIGH_FIDELITY(2, "Studio Quality", "Full-block Signalsmith STFT for maximum transient detail")
+}
+
 @Immutable
 @Serializable
 data class ReverbParameters(

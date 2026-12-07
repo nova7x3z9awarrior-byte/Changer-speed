@@ -1,10 +1,14 @@
 package com.example
 
 import android.content.Context
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.room.Room
@@ -18,9 +22,16 @@ import com.example.musicspeed.data.local.entity.PlaylistEntity
 import com.example.musicspeed.data.local.entity.PlaylistTrackEntity
 import com.example.musicspeed.data.local.entity.QueueItemEntity
 import com.example.musicspeed.data.local.entity.TrackEntity
+import com.example.musicspeed.domain.model.AppThemeMode
+import com.example.musicspeed.domain.model.AudioQualityMode
 import com.example.musicspeed.domain.model.BuiltInReverbPreset
+import com.example.musicspeed.feature.DrawerSection
 import com.example.musicspeed.feature.MainViewModel
+import com.example.musicspeed.feature.library.HalfScreenNavigationOverlay
+import com.example.musicspeed.feature.library.TrackRowItem
 import com.example.musicspeed.feature.player.ReverbExpandedPanel
+import com.example.musicspeed.feature.settings.SettingsScreenContent
+import com.example.musicspeed.playback.MiniPlayerState
 import com.example.ui.theme.MusicSpeedTheme
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
@@ -86,29 +97,34 @@ class MusicSpeedRobolectricTest {
     }
 
     @Test
-    fun `reverb expanded panel displays all 6 controls and switches built-in presets`() {
+    fun `reverb expanded panel displays all 6 controls with plus-minus buttons and switches built-in presets`() {
         var params by mutableStateOf(BuiltInReverbPreset.DEFAULT_NEUTRAL.params)
         var activeId by mutableStateOf(BuiltInReverbPreset.DEFAULT_NEUTRAL.id)
+        var reverbEnabled by mutableStateOf(false)
 
         composeRule.setContent {
             MusicSpeedTheme {
-                ReverbExpandedPanel(
-                    params = params,
-                    activePresetId = activeId,
-                    customPresets = emptyList(),
-                    onUpdateParams = { transform -> params = transform(params) },
-                    onSelectBuiltInPreset = { preset ->
-                        activeId = preset.id
-                        params = preset.params
-                    },
-                    onSelectCustomPreset = {},
-                    onSaveCustomPreset = {},
-                    onDeleteCustomPreset = {},
-                    onRestoreDefault = {
-                        activeId = BuiltInReverbPreset.DEFAULT_NEUTRAL.id
-                        params = BuiltInReverbPreset.DEFAULT_NEUTRAL.params
-                    }
-                )
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    ReverbExpandedPanel(
+                        reverbEnabled = reverbEnabled,
+                        params = params,
+                        activePresetId = activeId,
+                        customPresets = emptyList(),
+                        onUpdateParams = { transform -> params = transform(params) },
+                        onSelectBuiltInPreset = { preset ->
+                            reverbEnabled = true
+                            activeId = preset.id
+                            params = preset.params
+                        },
+                        onSelectCustomPreset = {},
+                        onSaveCustomPreset = {},
+                        onDeleteCustomPreset = {},
+                        onRestoreDefault = {
+                            activeId = BuiltInReverbPreset.DEFAULT_NEUTRAL.id
+                            params = BuiltInReverbPreset.DEFAULT_NEUTRAL.params
+                        }
+                    )
+                }
             }
         }
 
@@ -119,15 +135,180 @@ class MusicSpeedRobolectricTest {
         composeRule.onNodeWithTag("reverb_slider_room").assertExists()
         composeRule.onNodeWithTag("reverb_slider_predelay").assertExists()
         composeRule.onNodeWithTag("reverb_slider_lowcut").assertExists()
+        composeRule.onNodeWithTag("reverb_wet_plus_button").assertExists()
+        composeRule.onNodeWithTag("reverb_lowcut_minus_button").assertExists()
 
-        composeRule.onNodeWithTag("reverb_preset_${BuiltInReverbPreset.HALL.id}").performClick()
+        val initialWet = params.wet
+        composeRule.onNodeWithTag("reverb_wet_plus_button").performScrollTo().performClick()
         composeRule.waitForIdle()
+        assertEquals(initialWet + 0.01f, params.wet, 0.002f)
+
+        composeRule.onNodeWithTag("reverb_preset_dropdown").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("reverb_dropdown_item_${BuiltInReverbPreset.STUDIO.id}").performClick()
+        composeRule.waitForIdle()
+        assertTrue(reverbEnabled)
+        assertEquals(BuiltInReverbPreset.STUDIO.id, activeId)
+
+        composeRule.onNodeWithTag("reverb_restore_default_button").performScrollTo()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("reverb_preset_${BuiltInReverbPreset.HALL.id}").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        assertTrue(reverbEnabled)
         assertEquals(BuiltInReverbPreset.HALL.id, activeId)
         assertEquals(BuiltInReverbPreset.HALL.params.roomSize, params.roomSize, 0.001f)
 
-        composeRule.onNodeWithTag("reverb_restore_default_button").performClick()
+        composeRule.onNodeWithTag("reverb_restore_default_button").performScrollTo().performClick()
         composeRule.waitForIdle()
         assertEquals(BuiltInReverbPreset.DEFAULT_NEUTRAL.id, activeId)
+    }
+
+    @Test
+    fun `left drawer renders shaded now playing header and routes to settings`() {
+        val sampleTrack = TrackEntity(
+            id = "t1",
+            uriString = "file:///music/demo.mp3",
+            title = "Midnight Echo",
+            artist = "Aurora Synth",
+            album = "Night Drives",
+            durationMs = 210_000L,
+            format = "MP3",
+            sizeBytes = 5_000_000L
+        )
+        var settingsClicked = false
+
+        composeRule.setContent {
+            MusicSpeedTheme {
+                HalfScreenNavigationOverlay(
+                    visible = true,
+                    selectedSection = DrawerSection.LIBRARY,
+                    miniPlayer = MiniPlayerState(currentTrack = sampleTrack, isPlaying = true),
+                    onDismiss = {},
+                    onSelectSection = {},
+                    onOpenRecorder = {},
+                    onOpenAudioPicker = {},
+                    onScanDevice = {},
+                    onAddFolder = {},
+                    onOpenSettings = { settingsClicked = true },
+                    onOpenPlayer = {}
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("half_screen_drawer").assertExists()
+        composeRule.onNodeWithTag("drawer_now_playing_header").assertExists()
+        composeRule.onNodeWithTag("drawer_header_title", useUnmergedTree = true).assertTextEquals("Midnight Echo")
+        composeRule.onNodeWithTag("drawer_header_artist", useUnmergedTree = true).assertTextEquals("Aurora Synth")
+        composeRule.onNodeWithTag("drawer_item_library").assertExists()
+        composeRule.onNodeWithTag("drawer_item_settings").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        assertTrue(settingsClicked)
+    }
+
+    @Test
+    fun `track row menu triggers share and favorites callbacks`() {
+        val sampleTrack = TrackEntity(
+            id = "track_share_1",
+            uriString = "file:///music/demo.mp3",
+            title = "City Lights",
+            artist = "Neon Pulse",
+            album = "Afterhours",
+            durationMs = 195_000L,
+            format = "MP3",
+            sizeBytes = 4_800_000L
+        )
+        var sharedTrackId: String? = null
+        var favoritedTrackId: String? = null
+
+        composeRule.setContent {
+            MusicSpeedTheme {
+                TrackRowItem(
+                    track = sampleTrack,
+                    isActive = false,
+                    isFavorite = false,
+                    onClick = {},
+                    onAddToPlaylist = {},
+                    onToggleFavorite = { favoritedTrackId = it.id },
+                    onShareTrack = { sharedTrackId = it.id },
+                    onShowDetails = {},
+                    onHideTrack = {},
+                    onDeleteTrack = {},
+                    onPlayNext = {},
+                    onAddToQueue = {}
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("track_menu_${sampleTrack.id}").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("menu_share_${sampleTrack.id}").performClick()
+        composeRule.waitForIdle()
+        assertEquals(sampleTrack.id, sharedTrackId)
+
+        composeRule.onNodeWithTag("track_menu_${sampleTrack.id}").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("menu_favorite_${sampleTrack.id}").performClick()
+        composeRule.waitForIdle()
+        assertEquals(sampleTrack.id, favoritedTrackId)
+    }
+
+    @Test
+    fun `dedicated settings screen updates audio quality mode, DSP switches, background playback, and theme`() {
+        var quality by mutableStateOf(AudioQualityMode.BALANCED)
+        var smooth by mutableStateOf(true)
+        var limiter by mutableStateOf(true)
+        var normalization by mutableStateOf(true)
+        var backgroundPlayback by mutableStateOf(true)
+        var theme by mutableStateOf(AppThemeMode.BLACK)
+
+        composeRule.setContent {
+            MusicSpeedTheme(themeMode = theme) {
+                SettingsScreenContent(
+                    currentTheme = theme,
+                    audioQualityMode = quality,
+                    smoothTransitions = smooth,
+                    limiterEnabled = limiter,
+                    loudnessNormalizationEnabled = normalization,
+                    backgroundPlaybackEnabled = backgroundPlayback,
+                    totalTrackCount = 12,
+                    isScanning = false,
+                    hiddenTracks = emptyList(),
+                    onBack = {},
+                    onSelectTheme = { theme = it },
+                    onSelectQualityMode = { quality = it },
+                    onToggleSmoothTransitions = { smooth = it },
+                    onToggleLimiter = { limiter = it },
+                    onToggleLoudnessNormalization = { normalization = it },
+                    onToggleBackgroundPlayback = { backgroundPlayback = it },
+                    onScanLibrary = {},
+                    onUnhideTrack = {}
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("settings_screen").assertExists()
+        composeRule.onNodeWithTag("settings_quality_high_fidelity").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        assertEquals(AudioQualityMode.HIGH_FIDELITY, quality)
+
+        composeRule.onNodeWithTag("settings_limiter_switch").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        assertFalse(limiter)
+
+        composeRule.onNodeWithTag("settings_normalization_switch").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        assertFalse(normalization)
+
+        composeRule.onNodeWithTag("settings_background_playback_switch").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        assertFalse(backgroundPlayback)
+
+        composeRule.onNodeWithTag("settings_theme_dark_blue").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        assertEquals(AppThemeMode.DARK_BLUE, theme)
     }
 
     @Test

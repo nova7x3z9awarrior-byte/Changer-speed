@@ -1,6 +1,15 @@
 package com.example.musicspeed.feature.player
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -12,6 +21,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.*
@@ -21,11 +31,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.musicspeed.core.ui.CompactEffectSliderRow
@@ -34,6 +45,7 @@ import com.example.musicspeed.core.ui.WaveformBarView
 import com.example.musicspeed.core.util.FormatUtils
 import com.example.musicspeed.domain.model.PlaybackMode
 import com.example.musicspeed.feature.MainViewModel
+import com.example.musicspeed.feature.library.AddToPlaylistSheet
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -43,6 +55,8 @@ import kotlin.math.roundToInt
 fun PlayerScreen(
     viewModel: MainViewModel,
     onMinimizeToLibrary: () -> Unit,
+    onDragMinimizeDelta: ((Float) -> Unit)? = null,
+    onDragMinimizeEnd: ((Boolean, Float) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val playerState by viewModel.playerState.collectAsState()
@@ -50,14 +64,27 @@ fun PlayerScreen(
     val queueItems by viewModel.queueItems.collectAsState()
     val allTracks by viewModel.allTracks.collectAsState()
     val customPresets by viewModel.customReverbPresets.collectAsState()
+    val favoriteTrackIds by viewModel.favoriteTrackIds.collectAsState()
+    val playlistUiModels by viewModel.playlistUiModels.collectAsState()
+    val exportState by viewModel.exportState.collectAsState()
 
     var reverbExpanded by remember { mutableStateOf(false) }
     var showOverflowMenu by remember { mutableStateOf(false) }
     var showQueueSheet by remember { mutableStateOf(false) }
     var showStopAtDialog by remember { mutableStateOf(false) }
-    var dragDownOffsetY by remember { mutableFloatStateOf(0f) }
+    var showAddToPlaylistSheet by remember { mutableStateOf(false) }
+    var showExportNameDialog by remember { mutableStateOf(false) }
+    var exportNameInput by remember { mutableStateOf("") }
+    var totalDragDownY by remember { mutableFloatStateOf(0f) }
+
+    val reverbArrowRotation by animateFloatAsState(
+        targetValue = if (reverbExpanded) 180f else 0f,
+        animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+        label = "reverb_arrow_rotation"
+    )
 
     val track = playerState.currentTrack
+    val isFavorite = track != null && track.id in favoriteTrackIds
     val dsp = playerState.dspState
     val normalizedPitch = if (abs(dsp.pitchSemitones) < 0.005f) 0f else dsp.pitchSemitones
     val formattedPitch = String.format(Locale.US, "%+.2f", normalizedPitch)
@@ -66,29 +93,44 @@ fun PlayerScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .offset { IntOffset(0, dragDownOffsetY.roundToInt().coerceAtLeast(0)) }
             .background(MaterialTheme.colorScheme.background)
             .statusBarsPadding()
             .navigationBarsPadding()
     ) {
-        // Top Header Bar (Swipe downward smoothly minimizes to Mini-Player; Theme/Tweak icon removed)
+        // 1. Top Header Bar (Interactive smooth downward drag minimizes directly to Mini-Player)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(56.dp)
-                .pointerInput(Unit) {
+                .pointerInput(onDragMinimizeDelta, onDragMinimizeEnd) {
+                    val velocityTracker = VelocityTracker()
                     detectVerticalDragGestures(
+                        onDragStart = {
+                            totalDragDownY = 0f
+                            velocityTracker.resetTracking()
+                        },
                         onDragEnd = {
-                            if (dragDownOffsetY > 96f) {
+                            val velY = velocityTracker.calculateVelocity().y
+                            val shouldMinimize = totalDragDownY > 110f || velY > 650f
+                            if (onDragMinimizeEnd != null) {
+                                onDragMinimizeEnd(shouldMinimize, velY)
+                            } else if (shouldMinimize) {
                                 onMinimizeToLibrary()
                             }
-                            dragDownOffsetY = 0f
+                            totalDragDownY = 0f
+                            velocityTracker.resetTracking()
                         },
-                        onDragCancel = { dragDownOffsetY = 0f },
+                        onDragCancel = {
+                            onDragMinimizeEnd?.invoke(false, 0f)
+                            totalDragDownY = 0f
+                            velocityTracker.resetTracking()
+                        },
                         onVerticalDrag = { change, dragAmount ->
-                            if (dragDownOffsetY > 0f || dragAmount > 0f) {
+                            if (totalDragDownY > 0f || dragAmount > 0f) {
                                 change.consume()
-                                dragDownOffsetY = (dragDownOffsetY + dragAmount).coerceAtLeast(0f)
+                                velocityTracker.addPosition(change.uptimeMillis, change.position)
+                                totalDragDownY = (totalDragDownY + dragAmount).coerceAtLeast(0f)
+                                onDragMinimizeDelta?.invoke(totalDragDownY)
                             }
                         }
                     )
@@ -111,6 +153,7 @@ fun PlayerScreen(
             TrackArtworkBox(
                 uriString = track?.uriString,
                 albumId = track?.albumId ?: 0L,
+                lastModifiedMs = track?.lastModifiedMs ?: 0L,
                 size = 34.dp,
                 cornerRadius = 5.dp,
                 isActive = true
@@ -142,6 +185,46 @@ fun PlayerScreen(
                     expanded = showOverflowMenu,
                     onDismissRequest = { showOverflowMenu = false }
                 ) {
+                    DropdownMenuItem(
+                        text = { Text("Save Edited Track") },
+                        leadingIcon = { Icon(Icons.Rounded.SaveAlt, contentDescription = null) },
+                        enabled = track != null && exportState?.isExporting != true,
+                        onClick = {
+                            showOverflowMenu = false
+                            track?.let { t ->
+                                exportNameInput = "${t.title}_tempo${dsp.tempoPercent.toInt()}"
+                                showExportNameDialog = true
+                            }
+                        },
+                        modifier = Modifier.testTag("player_menu_save_edited")
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Add to Playlist") },
+                        leadingIcon = { Icon(Icons.AutoMirrored.Rounded.PlaylistAdd, contentDescription = null) },
+                        enabled = track != null,
+                        onClick = {
+                            showOverflowMenu = false
+                            if (track != null) showAddToPlaylistSheet = true
+                        },
+                        modifier = Modifier.testTag("player_menu_add_to_playlist")
+                    )
+                    DropdownMenuItem(
+                        text = { Text(if (isFavorite) "Remove from Favorites" else "Add to Favorites") },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                                contentDescription = null,
+                                tint = if (isFavorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                            )
+                        },
+                        enabled = track != null,
+                        onClick = {
+                            showOverflowMenu = false
+                            track?.let { viewModel.toggleFavorite(it.id) }
+                        },
+                        modifier = Modifier.testTag("player_menu_favorite")
+                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
                     DropdownMenuItem(
                         text = { Text("Reset Tempo, Pitch & Reverb") },
                         leadingIcon = { Icon(Icons.Rounded.Refresh, contentDescription = null) },
@@ -181,145 +264,224 @@ fun PlayerScreen(
 
         HorizontalDivider(color = MaterialTheme.colorScheme.outline)
 
-        // Scrollable controls section (needed only when 6-control Reverb panel expands)
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f, fill = false)
-                .then(if (reverbExpanded) Modifier.verticalScroll(rememberScrollState()).weight(1f) else Modifier)
-        ) {
-            // 1. Tempo Control Row (15%..500%, default 100% centered parallel with Pitch)
-            CompactEffectSliderRow(
-                label = "Tempo",
-                value = dsp.tempoPercent,
-                minValue = 15f,
-                maxValue = 500f,
-                defaultValue = 100f,
-                centerValue = 100f,
-                step = 1f,
-                formattedValue = formattedTempo,
-                onValueChange = viewModel::setTempoPercent,
-                testTagPrefix = "tempo",
-                unitSuffix = "%",
-                decimals = 0
-            )
-
-            HorizontalDivider(color = MaterialTheme.colorScheme.outline)
-
-            // 2. Pitch Control Row (-24..+24 semitones, exact 0.10 step increments)
-            CompactEffectSliderRow(
-                label = "Pitch",
-                value = dsp.pitchSemitones,
-                minValue = -24f,
-                maxValue = 24f,
-                defaultValue = 0f,
-                centerValue = 0f,
-                step = 0.10f,
-                formattedValue = formattedPitch,
-                onValueChange = viewModel::setPitchSemitones,
-                testTagPrefix = "pitch",
-                unitSuffix = "st",
-                decimals = 2
-            )
-
-            HorizontalDivider(color = MaterialTheme.colorScheme.outline)
-
-            // 3. Reverb Row + Collapsible 6-Slider Dropdown
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .defaultMinSize(minHeight = 58.dp)
-                    .padding(start = 16.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable { reverbExpanded = !reverbExpanded }
-                        .defaultMinSize(minHeight = 48.dp)
-                        .padding(end = 10.dp)
-                        .testTag("reverb_expand_button")
-                ) {
-                    Text(
-                        text = "Reverb",
-                        style = MaterialTheme.typography.titleMedium.copy(fontSize = 16.sp, fontWeight = FontWeight.Medium),
-                        color = MaterialTheme.colorScheme.onBackground
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    if (dsp.reverbEnabled) {
-                        Text(
-                            text = dsp.reverbPresetName,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.primary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.widthIn(max = 120.dp).padding(end = 4.dp)
-                        )
-                    }
-                    Icon(
-                        imageVector = if (reverbExpanded) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
-                        contentDescription = if (reverbExpanded) "Collapse reverb controls" else "Expand reverb controls",
-                        tint = MaterialTheme.colorScheme.onBackground
-                    )
-                }
-
-                Spacer(Modifier.weight(1f))
-
-                Switch(
-                    checked = dsp.reverbEnabled,
-                    onCheckedChange = viewModel::setReverbEnabled,
-                    colors = SwitchDefaults.colors(
-                        checkedThumbColor = MaterialTheme.colorScheme.primary,
-                        checkedTrackColor = MaterialTheme.colorScheme.primaryContainer,
-                        uncheckedThumbColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                        uncheckedTrackColor = MaterialTheme.colorScheme.surface,
-                        uncheckedBorderColor = MaterialTheme.colorScheme.onSurfaceVariant
-                    ),
-                    modifier = Modifier.testTag("reverb_switch")
-                )
-
-                IconButton(
-                    onClick = { viewModel.restoreDefaultReverb(disableReverb = true) },
-                    modifier = Modifier.size(48.dp).testTag("reverb_reset_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Refresh,
-                        contentDescription = "Reset Reverb",
-                        tint = MaterialTheme.colorScheme.onBackground
-                    )
-                }
-            }
-
-            AnimatedVisibility(visible = reverbExpanded) {
-                ReverbExpandedPanel(
-                    params = dsp.reverbParams,
-                    activePresetId = dsp.reverbPresetId,
-                    customPresets = customPresets,
-                    onUpdateParams = viewModel::updateReverbParameters,
-                    onSelectBuiltInPreset = viewModel::selectBuiltInReverbPreset,
-                    onSelectCustomPreset = viewModel::applyCustomReverbPreset,
-                    onSaveCustomPreset = viewModel::saveCustomReverbPreset,
-                    onDeleteCustomPreset = viewModel::deleteCustomReverbPreset,
-                    onRestoreDefault = { viewModel.restoreDefaultReverb(disableReverb = false) }
-                )
-            }
-
-            HorizontalDivider(color = MaterialTheme.colorScheme.outline)
-        }
-
-        // 4 + 5. Isolated Waveform + Seek Bar (collects 75ms positionMs without recomposing Tempo/Pitch/Reverb!)
-        PlayerWaveformAndSeekSection(
-            viewModel = viewModel,
-            waveformPeaks = playerState.waveformPeaks,
-            durationMs = playerState.durationMs,
-            isLoadingTrack = playerState.isLoadingTrack,
-            loadError = playerState.loadError,
-            onRetryTrack = { track?.let { viewModel.playTrack(it) } },
-            modifier = if (reverbExpanded) Modifier.fillMaxWidth().heightIn(min = 140.dp) else Modifier.weight(1f).fillMaxWidth()
+        // 2. Tempo Control Row (15%..500%, default 100% centered parallel with Pitch)
+        CompactEffectSliderRow(
+            label = "Tempo",
+            value = dsp.tempoPercent,
+            minValue = 15f,
+            maxValue = 500f,
+            defaultValue = 100f,
+            centerValue = 100f,
+            step = 1f,
+            formattedValue = formattedTempo,
+            onValueChange = viewModel::setTempoPercent,
+            testTagPrefix = "tempo",
+            unitSuffix = "%",
+            decimals = 0
         )
 
-        // 6. 7-Icon Transport Row (Left-most icon = Playback Mode replacing old Queue icon)
+        HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+
+        // 3. Pitch Control Row (-24..+24 semitones, exact 0.10 step increments)
+        CompactEffectSliderRow(
+            label = "Pitch",
+            value = dsp.pitchSemitones,
+            minValue = -24f,
+            maxValue = 24f,
+            defaultValue = 0f,
+            centerValue = 0f,
+            step = 0.10f,
+            formattedValue = formattedPitch,
+            onValueChange = viewModel::setPitchSemitones,
+            testTagPrefix = "pitch",
+            unitSuffix = "st",
+            decimals = 2
+        )
+
+        HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+
+        // 4. Reverb Header Row (Exact match to reference screenshot: Reverb v/ʌ   [Switch] [Reset])
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = 56.dp)
+                .padding(start = 16.dp, end = 8.dp, top = 2.dp, bottom = 2.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable { reverbExpanded = !reverbExpanded }
+                    .defaultMinSize(minHeight = 48.dp)
+                    .padding(end = 12.dp)
+                    .testTag("reverb_expand_button")
+            ) {
+                Text(
+                    text = "Reverb",
+                    style = MaterialTheme.typography.titleMedium.copy(fontSize = 16.sp, fontWeight = FontWeight.Medium),
+                    color = MaterialTheme.colorScheme.onBackground
+                )
+                Spacer(Modifier.width(12.dp))
+                Icon(
+                    imageVector = Icons.Rounded.KeyboardArrowDown,
+                    contentDescription = if (reverbExpanded) "Collapse reverb controls" else "Expand reverb controls",
+                    tint = MaterialTheme.colorScheme.onBackground,
+                    modifier = Modifier.graphicsLayer { rotationZ = reverbArrowRotation }
+                )
+            }
+
+            Spacer(Modifier.weight(1f))
+
+            Switch(
+                checked = dsp.reverbEnabled,
+                onCheckedChange = viewModel::setReverbEnabled,
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = MaterialTheme.colorScheme.primary,
+                    checkedTrackColor = MaterialTheme.colorScheme.primaryContainer,
+                    uncheckedThumbColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    uncheckedTrackColor = MaterialTheme.colorScheme.surface,
+                    uncheckedBorderColor = MaterialTheme.colorScheme.onSurfaceVariant
+                ),
+                modifier = Modifier.testTag("reverb_switch")
+            )
+
+            IconButton(
+                onClick = { viewModel.restoreDefaultReverb(disableReverb = true) },
+                modifier = Modifier.size(48.dp).testTag("reverb_reset_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Refresh,
+                    contentDescription = "Reset Reverb",
+                    tint = MaterialTheme.colorScheme.onBackground
+                )
+            }
+        }
+
+        // 5. Dynamic Middle Stage: Waveform smoothly exits when Reverb expands downward & returns on collapse
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+        ) {
+            // Waveform layer (slides/fades out gracefully when Reverb opens)
+            androidx.compose.animation.AnimatedVisibility(
+                visible = !reverbExpanded,
+                enter = fadeIn(tween(240)) + slideInVertically(
+                    animationSpec = tween(280, easing = FastOutSlowInEasing),
+                    initialOffsetY = { it / 3 }
+                ),
+                exit = fadeOut(tween(180)) + slideOutVertically(
+                    animationSpec = tween(240, easing = FastOutSlowInEasing),
+                    targetOffsetY = { it / 2 }
+                ),
+                modifier = Modifier.fillMaxSize()
+            ) {
+                Column(modifier = Modifier.fillMaxSize()) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+                    PlayerWaveformSection(
+                        viewModel = viewModel,
+                        waveformPeaks = playerState.waveformPeaks,
+                        durationMs = playerState.durationMs,
+                        modifier = Modifier.weight(1f).fillMaxWidth()
+                    )
+                }
+            }
+
+            // Expanded 6-control Reverb layer (smoothly unfurls into freed space)
+            androidx.compose.animation.AnimatedVisibility(
+                visible = reverbExpanded,
+                enter = fadeIn(tween(220)) + expandVertically(
+                    animationSpec = tween(280, easing = FastOutSlowInEasing),
+                    expandFrom = Alignment.Top
+                ),
+                exit = fadeOut(tween(180)) + shrinkVertically(
+                    animationSpec = tween(240, easing = FastOutSlowInEasing),
+                    shrinkTowards = Alignment.Top
+                ),
+                modifier = Modifier.fillMaxSize()
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState())
+                ) {
+                    ReverbExpandedPanel(
+                        reverbEnabled = dsp.reverbEnabled,
+                        params = dsp.reverbParams,
+                        activePresetId = dsp.reverbPresetId,
+                        customPresets = customPresets,
+                        onUpdateParams = viewModel::updateReverbParameters,
+                        onSelectBuiltInPreset = viewModel::selectBuiltInReverbPreset,
+                        onSelectCustomPreset = viewModel::applyCustomReverbPreset,
+                        onSaveCustomPreset = viewModel::saveCustomReverbPreset,
+                        onDeleteCustomPreset = viewModel::deleteCustomReverbPreset,
+                        onRestoreDefault = { viewModel.restoreDefaultReverb(disableReverb = false) }
+                    )
+                }
+            }
+
+            // Keep loading/error status visible regardless of Waveform vs Reverb state
+            if (playerState.isLoadingTrack) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+                    tonalElevation = 4.dp,
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .testTag("player_loading_indicator")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Text("Loading audio...", style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
+            } else if (playerState.loadError != null) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    tonalElevation = 6.dp,
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .padding(horizontal = 20.dp)
+                        .testTag("player_error_card")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            playerState.loadError ?: "Playback error",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(onClick = { track?.let { viewModel.playTrack(it) } }) { Text("Retry") }
+                            TextButton(onClick = viewModel.coordinator::clearLoadError) { Text("Dismiss") }
+                        }
+                    }
+                }
+            }
+        }
+
+        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
+
+        // 6. Seek Bar Row (Always pinned cleanly above Transport)
+        PlayerSeekSliderRow(
+            viewModel = viewModel,
+            durationMs = playerState.durationMs
+        )
+
+        // 7. 7-Icon Transport Row
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -437,7 +599,6 @@ fun PlayerScreen(
             }
         }
 
-        // Optional status line when Stop Playing At timer is active
         if (playerState.playbackMode == PlaybackMode.STOP_AT) {
             val timerText = playerState.stopAtRemainingMs?.let {
                 "Stop at: ${FormatUtils.formatTimeMs(it)} (tap to change)"
@@ -455,7 +616,7 @@ fun PlayerScreen(
             )
         }
 
-        // 7. "Playing next:" Footer
+        // 8. "Playing next:" Footer
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -548,7 +709,12 @@ fun PlayerScreen(
                                         .padding(horizontal = 20.dp, vertical = 8.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    TrackArtworkBox(qTrack.uriString, qTrack.albumId, size = 40.dp)
+                                    TrackArtworkBox(
+                                        uriString = qTrack.uriString,
+                                        albumId = qTrack.albumId,
+                                        lastModifiedMs = qTrack.lastModifiedMs,
+                                        size = 40.dp
+                                    )
                                     Column(modifier = Modifier.weight(1f).padding(horizontal = 12.dp)) {
                                         Text(
                                             text = qTrack.title,
@@ -576,17 +742,157 @@ fun PlayerScreen(
             }
         }
     }
+
+    if (showAddToPlaylistSheet && track != null) {
+        AddToPlaylistSheet(
+            track = track,
+            isFavorite = isFavorite,
+            playlists = playlistUiModels,
+            onAddToFavorites = { viewModel.addTrackToFavorites(track.id) },
+            onSelectPlaylist = { pl ->
+                viewModel.addTrackToPlaylist(pl.playlist.playlistId, pl.playlist.name, track.id)
+            },
+            onCreateNewPlaylist = { name ->
+                viewModel.createPlaylist(name, initialTrackId = track.id)
+            },
+            onDismiss = { showAddToPlaylistSheet = false }
+        )
+    }
+
+    if (showExportNameDialog && track != null) {
+        AlertDialog(
+            onDismissRequest = { showExportNameDialog = false },
+            title = { Text("Save Edited Track") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Renders Tempo ($formattedTempo), Pitch ($formattedPitch st), and Reverb offline into Music/MusicSpeedExports (.m4a).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = exportNameInput,
+                        onValueChange = { exportNameInput = it },
+                        singleLine = true,
+                        label = { Text("Output file name") },
+                        modifier = Modifier.fillMaxWidth().testTag("export_filename_input")
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showExportNameDialog = false
+                        viewModel.exportCurrentTrack(exportNameInput)
+                    },
+                    modifier = Modifier.testTag("export_confirm_button")
+                ) { Text("Export") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showExportNameDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    exportState?.let { exp ->
+        AlertDialog(
+            onDismissRequest = {
+                if (!exp.isExporting) viewModel.dismissExportDialog()
+            },
+            title = {
+                Text(
+                    when {
+                        exp.isExporting -> "Exporting Track..."
+                        exp.isCompleted -> "Export Complete"
+                        else -> "Export Failed"
+                    }
+                )
+            },
+            text = {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxWidth().testTag("player_export_dialog")
+                ) {
+                    Text(
+                        text = exp.trackTitle,
+                        style = MaterialTheme.typography.bodyMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (exp.isExporting) {
+                        LinearProgressIndicator(
+                            progress = { exp.progress.coerceIn(0f, 1f) },
+                            modifier = Modifier.fillMaxWidth().height(6.dp),
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            text = "${(exp.progress * 100f).roundToInt()}% rendered",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    } else if (exp.isCompleted) {
+                        Text(
+                            text = "Saved as ${exp.outputFileName ?: "edited track"} in Music/MusicSpeedExports and added to your Library.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else {
+                        Text(
+                            text = exp.errorMessage ?: "Unable to export audio track.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                if (exp.isExporting) {
+                    TextButton(
+                        onClick = viewModel::cancelExport,
+                        modifier = Modifier.testTag("export_cancel_button")
+                    ) { Text("Cancel") }
+                } else {
+                    TextButton(
+                        onClick = viewModel::dismissExportDialog,
+                        modifier = Modifier.testTag("export_done_button")
+                    ) { Text("Done") }
+                }
+            }
+        )
+    }
 }
 
 @Composable
-private fun PlayerWaveformAndSeekSection(
+private fun PlayerWaveformSection(
     viewModel: MainViewModel,
     waveformPeaks: FloatArray,
     durationMs: Long,
-    isLoadingTrack: Boolean,
-    loadError: String?,
-    onRetryTrack: () -> Unit,
     modifier: Modifier = Modifier
+) {
+    val positionMs by viewModel.playerPositionMs.collectAsState()
+    val safeDur = durationMs.coerceAtLeast(1L)
+    val displayPosMs = positionMs.coerceIn(0L, safeDur)
+
+    Box(
+        modifier = modifier.padding(horizontal = 4.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        WaveformBarView(
+            peaks = waveformPeaks,
+            durationMs = durationMs,
+            positionMs = displayPosMs,
+            onSeekMs = viewModel.coordinator::seekToMs,
+            modifier = Modifier
+                .fillMaxWidth()
+                .fillMaxHeight(0.68f)
+        )
+    }
+}
+
+@Composable
+private fun PlayerSeekSliderRow(
+    viewModel: MainViewModel,
+    durationMs: Long
 ) {
     val positionMs by viewModel.playerPositionMs.collectAsState()
     var isScrubbing by remember { mutableStateOf(false) }
@@ -594,110 +900,47 @@ private fun PlayerWaveformAndSeekSection(
     val safeDur = durationMs.coerceAtLeast(1L)
     val displayPosMs = if (isScrubbing) scrubMs.toLong() else positionMs.coerceIn(0L, safeDur)
 
-    Column(modifier = modifier) {
-        Box(
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = FormatUtils.formatTimeMs(displayPosMs),
+            style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
+            color = MaterialTheme.colorScheme.onBackground,
+            modifier = Modifier.widthIn(min = 42.dp)
+        )
+
+        Slider(
+            value = displayPosMs.toFloat(),
+            onValueChange = {
+                isScrubbing = true
+                scrubMs = it
+            },
+            onValueChangeFinished = {
+                viewModel.coordinator.seekToMs(scrubMs.toLong())
+                isScrubbing = false
+            },
+            valueRange = 0f..safeDur.toFloat(),
+            colors = SliderDefaults.colors(
+                thumbColor = MaterialTheme.colorScheme.primary,
+                activeTrackColor = MaterialTheme.colorScheme.primary,
+                inactiveTrackColor = MaterialTheme.colorScheme.surfaceVariant
+            ),
             modifier = Modifier
                 .weight(1f)
-                .fillMaxWidth()
-                .padding(horizontal = 4.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            WaveformBarView(
-                peaks = waveformPeaks,
-                durationMs = durationMs,
-                positionMs = displayPosMs,
-                onSeekMs = viewModel.coordinator::seekToMs,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .fillMaxHeight(0.68f)
-            )
+                .padding(horizontal = 6.dp)
+                .testTag("player_seek_slider")
+        )
 
-            if (isLoadingTrack) {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
-                    tonalElevation = 4.dp,
-                    modifier = Modifier.testTag("player_loading_indicator")
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(18.dp),
-                            strokeWidth = 2.dp,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                        Text("Loading audio...", style = MaterialTheme.typography.bodyMedium)
-                    }
-                }
-            } else if (loadError != null) {
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    tonalElevation = 6.dp,
-                    modifier = Modifier
-                        .padding(horizontal = 20.dp)
-                        .testTag("player_error_card")
-                ) {
-                    Column(
-                        modifier = Modifier.padding(16.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Text(loadError, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(onClick = onRetryTrack) { Text("Retry") }
-                            TextButton(onClick = viewModel.coordinator::clearLoadError) { Text("Dismiss") }
-                        }
-                    }
-                }
-            }
-        }
-
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = FormatUtils.formatTimeMs(displayPosMs),
-                style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
-                color = MaterialTheme.colorScheme.onBackground,
-                modifier = Modifier.widthIn(min = 42.dp)
-            )
-
-            Slider(
-                value = displayPosMs.toFloat(),
-                onValueChange = {
-                    isScrubbing = true
-                    scrubMs = it
-                },
-                onValueChangeFinished = {
-                    viewModel.coordinator.seekToMs(scrubMs.toLong())
-                    isScrubbing = false
-                },
-                valueRange = 0f..safeDur.toFloat(),
-                colors = SliderDefaults.colors(
-                    thumbColor = MaterialTheme.colorScheme.primary,
-                    activeTrackColor = MaterialTheme.colorScheme.primary,
-                    inactiveTrackColor = MaterialTheme.colorScheme.surfaceVariant
-                ),
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(horizontal = 6.dp)
-                    .testTag("player_seek_slider")
-            )
-
-            Text(
-                text = FormatUtils.formatTimeMs(durationMs),
-                style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
-                color = MaterialTheme.colorScheme.onBackground,
-                modifier = Modifier.widthIn(min = 42.dp)
-            )
-        }
+        Text(
+            text = FormatUtils.formatTimeMs(durationMs),
+            style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
+            color = MaterialTheme.colorScheme.onBackground,
+            modifier = Modifier.widthIn(min = 42.dp)
+        )
     }
 }
 

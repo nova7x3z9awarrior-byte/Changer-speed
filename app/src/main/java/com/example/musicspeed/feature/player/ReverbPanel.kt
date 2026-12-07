@@ -1,6 +1,7 @@
 package com.example.musicspeed.feature.player
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -17,6 +18,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.musicspeed.core.ui.CompactEffectSliderRow
 import com.example.musicspeed.data.local.entity.CustomReverbPresetEntity
 import com.example.musicspeed.domain.model.BuiltInReverbPreset
 import com.example.musicspeed.domain.model.ReverbParameters
@@ -24,10 +26,14 @@ import com.example.musicspeed.domain.model.StopPlayingAtOption
 import kotlin.math.roundToInt
 
 /**
- * Collapsible 6-control real-time Reverb panel with built-in + custom persisted presets.
+ * Screenshot-matched 6-control real-time Reverb panel:
+ * - Pure black/theme background with identical [- slider +] layout as Tempo & Pitch
+ * - Muted gray controls when Reverb switch is OFF; accent blue when switched ON
+ * - Built-in & custom presets bar neatly placed below the 6 controls
  */
 @Composable
 fun ReverbExpandedPanel(
+    reverbEnabled: Boolean = true,
     params: ReverbParameters,
     activePresetId: String,
     customPresets: List<CustomReverbPresetEntity>,
@@ -41,134 +47,280 @@ fun ReverbExpandedPanel(
 ) {
     var showSaveDialog by remember { mutableStateOf(false) }
 
-    Surface(
-        color = MaterialTheme.colorScheme.surface,
+    Column(
         modifier = modifier
             .fillMaxWidth()
-            .testTag("reverb_expanded_panel")
+            .background(MaterialTheme.colorScheme.background)
+            .padding(top = 2.dp, bottom = 10.dp)
+            .testTag("reverb_expanded_panel"),
+        verticalArrangement = Arrangement.spacedBy(2.dp)
     ) {
-        Column(
+        // 1. Wet (0..100%)
+        CompactEffectSliderRow(
+            label = "Wet",
+            value = params.wet * 100f,
+            minValue = 0f,
+            maxValue = 100f,
+            defaultValue = BuiltInReverbPreset.DEFAULT_NEUTRAL.params.wet * 100f,
+            step = 1f,
+            formattedValue = "${(params.wet * 100f).roundToInt()}%",
+            onValueChange = { pct -> onUpdateParams { it.copy(wet = (pct / 100f).coerceIn(0f, 1f)) } },
+            testTagPrefix = "reverb_wet",
+            sliderTestTag = "reverb_slider_wet",
+            isActiveTint = reverbEnabled,
+            showResetButton = false,
+            activeTrackHighlight = true,
+            compactVertical = true
+        )
+
+        // 2. Stereo width (0..100%)
+        CompactEffectSliderRow(
+            label = "Stereo width",
+            value = params.stereoWidth * 100f,
+            minValue = 0f,
+            maxValue = 100f,
+            defaultValue = BuiltInReverbPreset.DEFAULT_NEUTRAL.params.stereoWidth * 100f,
+            step = 1f,
+            formattedValue = "${(params.stereoWidth * 100f).roundToInt()}%",
+            onValueChange = { pct -> onUpdateParams { it.copy(stereoWidth = (pct / 100f).coerceIn(0f, 1f)) } },
+            testTagPrefix = "reverb_width",
+            sliderTestTag = "reverb_slider_width",
+            isActiveTint = reverbEnabled,
+            showResetButton = false,
+            activeTrackHighlight = true,
+            compactVertical = true
+        )
+
+        // 3. High freq damping (0..100%)
+        CompactEffectSliderRow(
+            label = "High freq damping",
+            value = params.damping * 100f,
+            minValue = 0f,
+            maxValue = 100f,
+            defaultValue = BuiltInReverbPreset.DEFAULT_NEUTRAL.params.damping * 100f,
+            step = 1f,
+            formattedValue = "${(params.damping * 100f).roundToInt()}%",
+            onValueChange = { pct -> onUpdateParams { it.copy(damping = (pct / 100f).coerceIn(0f, 1f)) } },
+            testTagPrefix = "reverb_damping",
+            sliderTestTag = "reverb_slider_damping",
+            isActiveTint = reverbEnabled,
+            showResetButton = false,
+            activeTrackHighlight = true,
+            compactVertical = true
+        )
+
+        // 4. Room size (0..100%)
+        CompactEffectSliderRow(
+            label = "Room size",
+            value = params.roomSize * 100f,
+            minValue = 0f,
+            maxValue = 100f,
+            defaultValue = BuiltInReverbPreset.DEFAULT_NEUTRAL.params.roomSize * 100f,
+            step = 1f,
+            formattedValue = "${(params.roomSize * 100f).roundToInt()}%",
+            onValueChange = { pct -> onUpdateParams { it.copy(roomSize = (pct / 100f).coerceIn(0f, 1f)) } },
+            testTagPrefix = "reverb_room",
+            sliderTestTag = "reverb_slider_room",
+            isActiveTint = reverbEnabled,
+            showResetButton = false,
+            activeTrackHighlight = true,
+            compactVertical = true
+        )
+
+        // 5. Pre-delay (0..150 ms)
+        CompactEffectSliderRow(
+            label = "Pre-delay",
+            value = params.preDelayMs,
+            minValue = 0f,
+            maxValue = 150f,
+            defaultValue = BuiltInReverbPreset.DEFAULT_NEUTRAL.params.preDelayMs,
+            step = 1f,
+            formattedValue = "${params.preDelayMs.roundToInt()} ms",
+            onValueChange = { ms -> onUpdateParams { it.copy(preDelayMs = ms.coerceIn(0f, 150f)) } },
+            testTagPrefix = "reverb_predelay",
+            sliderTestTag = "reverb_slider_predelay",
+            isActiveTint = reverbEnabled,
+            showResetButton = false,
+            activeTrackHighlight = true,
+            compactVertical = true
+        )
+
+        // 6. Low freq cut (20..600 Hz)
+        CompactEffectSliderRow(
+            label = "Low freq cut",
+            value = params.lowCutHz,
+            minValue = 20f,
+            maxValue = 600f,
+            defaultValue = BuiltInReverbPreset.DEFAULT_NEUTRAL.params.lowCutHz,
+            step = 5f,
+            formattedValue = "${params.lowCutHz.roundToInt()} Hz",
+            onValueChange = { hz -> onUpdateParams { it.copy(lowCutHz = hz.coerceIn(20f, 600f)) } },
+            testTagPrefix = "reverb_lowcut",
+            sliderTestTag = "reverb_slider_lowcut",
+            isActiveTint = reverbEnabled,
+            showResetButton = false,
+            activeTrackHighlight = true,
+            compactVertical = true
+        )
+
+        HorizontalDivider(
+            color = MaterialTheme.colorScheme.outline.copy(alpha = 0.65f),
+            modifier = Modifier.padding(top = 6.dp, bottom = 4.dp)
+        )
+
+        var showPresetMenu by remember { mutableStateOf(false) }
+        val activePresetLabel = remember(activePresetId, customPresets) {
+            BuiltInReverbPreset.entries.find { it.id == activePresetId }?.displayName
+                ?: customPresets.find { it.presetId == activePresetId }?.name
+                ?: "Custom"
+        }
+
+        // Compact Preset Dropdown Selector
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+                .padding(horizontal = 16.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            // Presets row (Built-in + Saved Custom presets)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                BuiltInReverbPreset.entries.forEach { preset ->
-                    val selected = activePresetId == preset.id
-                    FilterChip(
-                        selected = selected,
-                        onClick = { onSelectBuiltInPreset(preset) },
-                        label = { Text(preset.displayName, fontSize = 12.sp) },
-                        modifier = Modifier.testTag("reverb_preset_${preset.id}")
-                    )
-                }
-                customPresets.forEach { custom ->
-                    val selected = activePresetId == custom.presetId
-                    InputChip(
-                        selected = selected,
-                        onClick = { onSelectCustomPreset(custom) },
-                        label = { Text(custom.name, fontSize = 12.sp) },
-                        trailingIcon = {
-                            IconButton(
-                                onClick = { onDeleteCustomPreset(custom.presetId) },
-                                modifier = Modifier.size(20.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Close,
-                                    contentDescription = "Delete preset ${custom.name}",
-                                    modifier = Modifier.size(14.dp)
-                                )
-                            }
-                        },
-                        modifier = Modifier.testTag("reverb_custom_${custom.presetId}")
-                    )
-                }
-            }
-
-            // Preset actions: Save Preset / Restore Default
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                OutlinedButton(
-                    onClick = { showSaveDialog = true },
+            Text(
+                text = "Preset",
+                style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp, fontWeight = FontWeight.Medium),
+                color = MaterialTheme.colorScheme.onBackground
+            )
+            Box {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                    modifier = Modifier.defaultMinSize(minHeight = 40.dp).testTag("reverb_save_preset_button")
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { showPresetMenu = true }
+                        .defaultMinSize(minHeight = 40.dp)
+                        .testTag("reverb_preset_dropdown")
                 ) {
-                    Icon(Icons.Rounded.BookmarkAdd, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Save Preset", fontSize = 12.5.sp)
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = activePresetLabel,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = if (reverbEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                        )
+                        Icon(
+                            imageVector = Icons.Rounded.ArrowDropDown,
+                            contentDescription = "Select reverb preset",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
                 }
-
-                TextButton(
-                    onClick = onRestoreDefault,
-                    modifier = Modifier.defaultMinSize(minHeight = 40.dp).testTag("reverb_restore_default_button")
+                DropdownMenu(
+                    expanded = showPresetMenu,
+                    onDismissRequest = { showPresetMenu = false }
                 ) {
-                    Icon(Icons.Rounded.RestartAlt, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("Restore Default", fontSize = 12.5.sp)
+                    BuiltInReverbPreset.entries.forEach { preset ->
+                        DropdownMenuItem(
+                            text = { Text(preset.displayName) },
+                            trailingIcon = if (activePresetId == preset.id) {
+                                { Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                            } else null,
+                            onClick = {
+                                showPresetMenu = false
+                                onSelectBuiltInPreset(preset)
+                            },
+                            modifier = Modifier.testTag("reverb_dropdown_item_${preset.id}")
+                        )
+                    }
+                    if (customPresets.isNotEmpty()) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
+                        customPresets.forEach { custom ->
+                            DropdownMenuItem(
+                                text = { Text(custom.name) },
+                                trailingIcon = if (activePresetId == custom.presetId) {
+                                    { Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                                } else null,
+                                onClick = {
+                                    showPresetMenu = false
+                                    onSelectCustomPreset(custom)
+                                }
+                            )
+                        }
+                    }
                 }
             }
+        }
 
-            // All 6 real-time Reverb DSP sliders
-            ReverbParamSlider(
-                label = "Wet",
-                value = params.wet,
-                range = 0f..1f,
-                displayText = "${(params.wet * 100f).roundToInt()}%",
-                onValueChange = { v -> onUpdateParams { it.copy(wet = v) } },
-                testTag = "reverb_slider_wet"
-            )
-            ReverbParamSlider(
-                label = "Stereo Width",
-                value = params.stereoWidth,
-                range = 0f..1f,
-                displayText = "${(params.stereoWidth * 100f).roundToInt()}%",
-                onValueChange = { v -> onUpdateParams { it.copy(stereoWidth = v) } },
-                testTag = "reverb_slider_width"
-            )
-            ReverbParamSlider(
-                label = "High Freq Damping",
-                value = params.damping,
-                range = 0f..1f,
-                displayText = "${(params.damping * 100f).roundToInt()}%",
-                onValueChange = { v -> onUpdateParams { it.copy(damping = v) } },
-                testTag = "reverb_slider_damping"
-            )
-            ReverbParamSlider(
-                label = "Room Size",
-                value = params.roomSize,
-                range = 0f..1f,
-                displayText = "${(params.roomSize * 100f).roundToInt()}%",
-                onValueChange = { v -> onUpdateParams { it.copy(roomSize = v) } },
-                testTag = "reverb_slider_room"
-            )
-            ReverbParamSlider(
-                label = "Pre-Delay",
-                value = params.preDelayMs,
-                range = 0f..150f,
-                displayText = "${params.preDelayMs.roundToInt()} ms",
-                onValueChange = { v -> onUpdateParams { it.copy(preDelayMs = v) } },
-                testTag = "reverb_slider_predelay"
-            )
-            ReverbParamSlider(
-                label = "Low Freq Cut",
-                value = params.lowCutHz,
-                range = 20f..600f,
-                displayText = "${params.lowCutHz.roundToInt()} Hz",
-                onValueChange = { v -> onUpdateParams { it.copy(lowCutHz = v) } },
-                testTag = "reverb_slider_lowcut"
-            )
+        // Built-in & Custom Presets quick strip
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            BuiltInReverbPreset.entries.forEach { preset ->
+                val selected = activePresetId == preset.id
+                FilterChip(
+                    selected = selected,
+                    onClick = { onSelectBuiltInPreset(preset) },
+                    label = { Text(preset.displayName, fontSize = 12.sp) },
+                    modifier = Modifier.testTag("reverb_preset_${preset.id}")
+                )
+            }
+            customPresets.forEach { custom ->
+                val selected = activePresetId == custom.presetId
+                InputChip(
+                    selected = selected,
+                    onClick = { onSelectCustomPreset(custom) },
+                    label = { Text(custom.name, fontSize = 12.sp) },
+                    trailingIcon = {
+                        IconButton(
+                            onClick = { onDeleteCustomPreset(custom.presetId) },
+                            modifier = Modifier.size(20.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Delete preset ${custom.name}",
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
+                    },
+                    modifier = Modifier.testTag("reverb_custom_${custom.presetId}")
+                )
+            }
+        }
+
+        // Preset Actions: Save Preset & Restore Default
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            OutlinedButton(
+                onClick = { showSaveDialog = true },
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                modifier = Modifier.defaultMinSize(minHeight = 40.dp).testTag("reverb_save_preset_button")
+            ) {
+                Icon(Icons.Rounded.BookmarkAdd, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Save Preset", fontSize = 12.5.sp)
+            }
+
+            TextButton(
+                onClick = onRestoreDefault,
+                modifier = Modifier.defaultMinSize(minHeight = 40.dp).testTag("reverb_restore_default_button")
+            ) {
+                Icon(Icons.Rounded.RestartAlt, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("Restore Default", fontSize = 12.5.sp)
+            }
         }
     }
 
@@ -201,49 +353,6 @@ fun ReverbExpandedPanel(
             dismissButton = {
                 TextButton(onClick = { showSaveDialog = false }) { Text("Cancel") }
             }
-        )
-    }
-}
-
-@Composable
-private fun ReverbParamSlider(
-    label: String,
-    value: Float,
-    range: ClosedFloatingPointRange<Float>,
-    displayText: String,
-    onValueChange: (Float) -> Unit,
-    testTag: String
-) {
-    Column(modifier = Modifier.fillMaxWidth()) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
-                color = MaterialTheme.colorScheme.onSurface
-            )
-            Text(
-                text = displayText,
-                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
-                color = MaterialTheme.colorScheme.primary
-            )
-        }
-        Slider(
-            value = value.coerceIn(range.start, range.endInclusive),
-            onValueChange = onValueChange,
-            valueRange = range,
-            colors = SliderDefaults.colors(
-                thumbColor = MaterialTheme.colorScheme.primary,
-                activeTrackColor = MaterialTheme.colorScheme.primary,
-                inactiveTrackColor = MaterialTheme.colorScheme.surfaceVariant
-            ),
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(30.dp)
-                .testTag(testTag)
         )
     }
 }

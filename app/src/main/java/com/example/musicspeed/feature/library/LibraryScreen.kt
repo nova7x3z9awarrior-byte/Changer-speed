@@ -8,10 +8,17 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -20,10 +27,14 @@ import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
@@ -39,14 +50,20 @@ import com.example.musicspeed.feature.FolderGroup
 import com.example.musicspeed.feature.LibraryTab
 import com.example.musicspeed.feature.MainViewModel
 import com.example.musicspeed.feature.MediaGroup
+import kotlinx.coroutines.launch
+import kotlin.math.absoluteValue
 
 @Composable
 fun LibraryScreen(
     viewModel: MainViewModel,
     onOpenPlayer: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onDragPlayerOpenDelta: ((Float) -> Unit)? = null,
+    onDragPlayerOpenEnd: ((Boolean, Float) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val keyboardController = LocalSoftwareKeyboardController.current
     val searchFocusRequester = remember { FocusRequester() }
 
@@ -58,7 +75,6 @@ fun LibraryScreen(
     val playlistUiModels by viewModel.playlistUiModels.collectAsState()
     val favoriteTracks by viewModel.favoriteTracks.collectAsState()
     val favoriteIds by viewModel.favoriteTrackIds.collectAsState()
-    val hiddenTracks by viewModel.hiddenTracks.collectAsState()
 
     val searchQuery by viewModel.searchQuery.collectAsState()
     val activeTab by viewModel.libraryTab.collectAsState()
@@ -69,11 +85,42 @@ fun LibraryScreen(
     val recorderState by viewModel.recorderState.collectAsState()
     val trackDetailsState by viewModel.trackDetailsState.collectAsState()
 
-    var drawerVisible by remember { mutableStateOf(false) }
+    // Physics-driven continuous drawer state (0f = closed, 1f = open)
+    val drawerProgress = remember { Animatable(0f) }
+    var drawerWidthPx by remember { mutableFloatStateOf(720f) }
+    val isDrawerOpen by remember { derivedStateOf { drawerProgress.value > 0.02f } }
+
+    fun openDrawerSmoothly(velocityX: Float = 0f) {
+        scope.launch {
+            val initVel = (velocityX / drawerWidthPx.coerceAtLeast(300f)).coerceIn(-5f, 5f)
+            drawerProgress.animateTo(
+                targetValue = 1f,
+                initialVelocity = initVel,
+                animationSpec = spring(
+                    dampingRatio = 0.88f,
+                    stiffness = Spring.StiffnessMediumLow
+                )
+            )
+        }
+    }
+
+    fun closeDrawerSmoothly(velocityX: Float = 0f) {
+        scope.launch {
+            val initVel = (velocityX / drawerWidthPx.coerceAtLeast(300f)).coerceIn(-5f, 5f)
+            drawerProgress.animateTo(
+                targetValue = 0f,
+                initialVelocity = initVel,
+                animationSpec = spring(
+                    dampingRatio = 0.90f,
+                    stiffness = Spring.StiffnessMedium
+                )
+            )
+        }
+    }
+
     var isSearchVisible by remember { mutableStateOf(false) }
     var showOverflowMenu by remember { mutableStateOf(false) }
     var showSortSheet by remember { mutableStateOf(false) }
-    var showSettingsSheet by remember { mutableStateOf(false) }
     var showRecorderSheet by remember { mutableStateOf(false) }
 
     var selectedAlbumGroup by remember { mutableStateOf<MediaGroup?>(null) }
@@ -88,6 +135,49 @@ fun LibraryScreen(
     var showCreatePlaylistDialog by remember { mutableStateOf(false) }
     var renamePlaylistTarget by remember { mutableStateOf<PlaylistEntity?>(null) }
     var deletePlaylistTarget by remember { mutableStateOf<PlaylistEntity?>(null) }
+
+    // Per-tab preserved LazyListState scroll positions
+    val songsListState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
+    val playlistsListState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
+    val albumsListState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
+    val artistsListState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
+    val otherAudioListState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
+    val foldersListState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
+
+    val pagerState = rememberPagerState(
+        initialPage = activeTab.ordinal,
+        pageCount = { LibraryTab.entries.size }
+    )
+    val tabScrollState = rememberScrollState()
+
+    // Sync pager swipe -> ViewModel activeTab cleanly
+    LaunchedEffect(pagerState.settledPage) {
+        val settledTab = LibraryTab.entries[pagerState.settledPage]
+        if (settledTab != activeTab) {
+            selectedAlbumGroup = null
+            selectedArtistGroup = null
+            selectedPlaylistId = null
+            showingFavorites = false
+            viewModel.setLibraryTab(settledTab)
+        }
+    }
+
+    // Sync ViewModel activeTab (e.g., tab click or Drawer "Playlists") -> pager page
+    LaunchedEffect(activeTab) {
+        if (pagerState.currentPage != activeTab.ordinal) {
+            pagerState.animateScrollToPage(activeTab.ordinal)
+        }
+        // Keep selected tab centered in scrollable tab strip
+        val approxTabPx = (activeTab.ordinal * 210).coerceAtLeast(0)
+        tabScrollState.animateScrollTo((approxTabPx - 140).coerceAtLeast(0))
+    }
+
+    fun shareTrack(track: TrackEntity) {
+        val intent = viewModel.buildShareIntent(track)
+        if (intent != null) {
+            runCatching { context.startActivity(intent) }
+        }
+    }
 
     val audioPermission = remember {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -139,7 +229,7 @@ fun LibraryScreen(
     }
 
     BackHandler(
-        enabled = drawerVisible ||
+        enabled = isDrawerOpen ||
             isSearchVisible ||
             selectedFolderPath != null ||
             selectedPlaylistId != null ||
@@ -149,7 +239,7 @@ fun LibraryScreen(
             drawerSection != DrawerSection.LIBRARY
     ) {
         when {
-            drawerVisible -> drawerVisible = false
+            isDrawerOpen -> closeDrawerSmoothly()
             isSearchVisible -> {
                 isSearchVisible = false
                 viewModel.setSearchQuery("")
@@ -226,7 +316,7 @@ fun LibraryScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     IconButton(
-                        onClick = { drawerVisible = true },
+                        onClick = { openDrawerSmoothly() },
                         modifier = Modifier.size(48.dp).testTag("library_menu_button")
                     ) {
                         Icon(
@@ -300,7 +390,7 @@ fun LibraryScreen(
                                 leadingIcon = { Icon(Icons.Rounded.Settings, contentDescription = null) },
                                 onClick = {
                                     showOverflowMenu = false
-                                    showSettingsSheet = true
+                                    onOpenSettings()
                                 }
                             )
                         }
@@ -315,17 +405,23 @@ fun LibraryScreen(
                 )
             }
 
-            // Tab Strip (Songs | Playlists | Albums | Artists | Other audio) when in Library section
+            // Tab Strip (Songs | Playlists | Albums | Artists | Other audio) synchronized bidirectionally with HorizontalPager
             if (drawerSection == DrawerSection.LIBRARY) {
+                val primaryColor = MaterialTheme.colorScheme.primary
+                val inactiveColor = MaterialTheme.colorScheme.onBackground
+
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
+                        .horizontalScroll(tabScrollState)
                         .padding(horizontal = 6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    LibraryTab.entries.forEach { tab ->
-                        val selected = activeTab == tab
+                    LibraryTab.entries.forEachIndexed { index, tab ->
+                        val distance = ((pagerState.currentPage + pagerState.currentPageOffsetFraction) - index).absoluteValue
+                        val selectionFraction = (1f - distance).coerceIn(0f, 1f)
+                        val selected = selectionFraction > 0.5f
+
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             modifier = Modifier
@@ -336,6 +432,9 @@ fun LibraryScreen(
                                     selectedPlaylistId = null
                                     showingFavorites = false
                                     viewModel.setLibraryTab(tab)
+                                    scope.launch {
+                                        pagerState.animateScrollToPage(index)
+                                    }
                                 }
                                 .padding(horizontal = 10.dp)
                                 .testTag("tab_${tab.name.lowercase()}")
@@ -347,16 +446,16 @@ fun LibraryScreen(
                                         fontSize = 14.sp,
                                         fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal
                                     ),
-                                    color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onBackground,
+                                    color = lerp(inactiveColor, primaryColor, selectionFraction),
                                     maxLines = 1
                                 )
                             }
                             Box(
                                 modifier = Modifier
-                                    .width(34.dp)
+                                    .width((36f * selectionFraction).dp)
                                     .height(3.dp)
                                     .background(
-                                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.background,
+                                        color = primaryColor.copy(alpha = selectionFraction),
                                         shape = RoundedCornerShape(topStart = 3.dp, topEnd = 3.dp)
                                     )
                             )
@@ -366,7 +465,7 @@ fun LibraryScreen(
                 HorizontalDivider(color = MaterialTheme.colorScheme.outline)
             }
 
-            // Main Body
+            // Main Body: Folders section or Smooth HorizontalPager across the 5 Library Tabs
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 if (drawerSection == DrawerSection.FOLDERS) {
                     val activeFolder: FolderGroup? = selectedFolderPath?.let { p ->
@@ -377,7 +476,8 @@ fun LibraryScreen(
                             folders = folderGroups,
                             onSelectFolder = { selectedFolderPath = it.folderPath },
                             onScan = ::triggerScan,
-                            onBackToLibrary = { viewModel.selectDrawerSection(DrawerSection.LIBRARY) }
+                            onBackToLibrary = { viewModel.selectDrawerSection(DrawerSection.LIBRARY) },
+                            listState = foldersListState
                         )
                     } else {
                         DrillDownTrackList(
@@ -392,6 +492,7 @@ fun LibraryScreen(
                             },
                             onAddToPlaylist = { playlistTargetTrack = it },
                             onToggleFavorite = { viewModel.toggleFavorite(it.id) },
+                            onShareTrack = ::shareTrack,
                             onShowDetails = { viewModel.openTrackDetails(it) },
                             onHideTrack = { viewModel.hideTrack(it) },
                             onDeleteTrack = { deleteConfirmTrack = it },
@@ -400,48 +501,130 @@ fun LibraryScreen(
                         )
                     }
                 } else {
-                    when (activeTab) {
-                        LibraryTab.SONGS -> {
-                            TrackListBody(
-                                tracks = songsTracks,
-                                currentTrackId = miniPlayer.currentTrack?.id,
-                                favoriteIds = favoriteIds,
-                                emptyTitle = if (searchQuery.isNotBlank()) "No matching songs" else "No music found",
-                                emptySubtitle = if (searchQuery.isNotBlank()) "No songs match \"$searchQuery\"" else "Scan your device or open audio files.",
-                                onPlayTrack = { t ->
-                                    viewModel.playTrack(t, songsTracks)
-                                    onOpenPlayer()
-                                },
-                                onAddToPlaylist = { playlistTargetTrack = it },
-                                onToggleFavorite = { viewModel.toggleFavorite(it.id) },
-                                onShowDetails = { viewModel.openTrackDetails(it) },
-                                onHideTrack = { viewModel.hideTrack(it) },
-                                onDeleteTrack = { deleteConfirmTrack = it },
-                                onPlayNext = { viewModel.playNextInQueue(it.id) },
-                                onAddToQueue = { viewModel.addToQueue(it.id) },
-                                onScan = ::triggerScan,
-                                onImport = { audioPickerLauncher.launch(arrayOf("audio/*")) }
-                            )
-                        }
-
-                        LibraryTab.PLAYLISTS -> {
-                            val activePl = selectedPlaylistId?.let { id ->
-                                playlistUiModels.find { it.playlist.playlistId == id }
+                    HorizontalPager(
+                        state = pagerState,
+                        beyondViewportPageCount = 1,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .testTag("library_tab_pager")
+                    ) { pageIdx ->
+                        when (LibraryTab.entries[pageIdx]) {
+                            LibraryTab.SONGS -> {
+                                TrackListBody(
+                                    tracks = songsTracks,
+                                    currentTrackId = miniPlayer.currentTrack?.id,
+                                    favoriteIds = favoriteIds,
+                                    emptyTitle = if (searchQuery.isNotBlank()) "No matching songs" else "No music found",
+                                    emptySubtitle = if (searchQuery.isNotBlank()) "No songs match \"$searchQuery\"" else "Scan your device or open audio files.",
+                                    onPlayTrack = { t ->
+                                        viewModel.playTrack(t, songsTracks)
+                                        onOpenPlayer()
+                                    },
+                                    onAddToPlaylist = { playlistTargetTrack = it },
+                                    onToggleFavorite = { viewModel.toggleFavorite(it.id) },
+                                    onShareTrack = ::shareTrack,
+                                    onShowDetails = { viewModel.openTrackDetails(it) },
+                                    onHideTrack = { viewModel.hideTrack(it) },
+                                    onDeleteTrack = { deleteConfirmTrack = it },
+                                    onPlayNext = { viewModel.playNextInQueue(it.id) },
+                                    onAddToQueue = { viewModel.addToQueue(it.id) },
+                                    onScan = ::triggerScan,
+                                    onImport = { audioPickerLauncher.launch(arrayOf("audio/*")) },
+                                    listState = songsListState
+                                )
                             }
-                            when {
-                                showingFavorites -> {
+
+                            LibraryTab.PLAYLISTS -> {
+                                val activePl = selectedPlaylistId?.let { id ->
+                                    playlistUiModels.find { it.playlist.playlistId == id }
+                                }
+                                when {
+                                    showingFavorites -> {
+                                        DrillDownTrackList(
+                                            headerTitle = "Favorites",
+                                            tracks = favoriteTracks,
+                                            currentTrackId = miniPlayer.currentTrack?.id,
+                                            favoriteIds = favoriteIds,
+                                            onBack = { showingFavorites = false },
+                                            onPlayTrack = { t ->
+                                                viewModel.playTrack(t, favoriteTracks)
+                                                onOpenPlayer()
+                                            },
+                                            onAddToPlaylist = { playlistTargetTrack = it },
+                                            onToggleFavorite = { viewModel.toggleFavorite(it.id) },
+                                            onShareTrack = ::shareTrack,
+                                            onShowDetails = { viewModel.openTrackDetails(it) },
+                                            onHideTrack = { viewModel.hideTrack(it) },
+                                            onDeleteTrack = { deleteConfirmTrack = it },
+                                            onPlayNext = { viewModel.playNextInQueue(it.id) },
+                                            onAddToQueue = { viewModel.addToQueue(it.id) }
+                                        )
+                                    }
+                                    activePl != null -> {
+                                        DrillDownTrackList(
+                                            headerTitle = activePl.playlist.name,
+                                            tracks = activePl.tracks,
+                                            currentTrackId = miniPlayer.currentTrack?.id,
+                                            favoriteIds = favoriteIds,
+                                            onBack = { selectedPlaylistId = null },
+                                            onPlayTrack = { t ->
+                                                viewModel.playTrack(t, activePl.tracks)
+                                                onOpenPlayer()
+                                            },
+                                            onAddToPlaylist = { playlistTargetTrack = it },
+                                            onToggleFavorite = { viewModel.toggleFavorite(it.id) },
+                                            onShareTrack = ::shareTrack,
+                                            onShowDetails = { viewModel.openTrackDetails(it) },
+                                            onHideTrack = { viewModel.hideTrack(it) },
+                                            onDeleteTrack = { deleteConfirmTrack = it },
+                                            onPlayNext = { viewModel.playNextInQueue(it.id) },
+                                            onAddToQueue = { viewModel.addToQueue(it.id) },
+                                            onRemoveFromPlaylist = { track ->
+                                                viewModel.removeTrackFromPlaylist(activePl.playlist.playlistId, track.id)
+                                            }
+                                        )
+                                    }
+                                    else -> {
+                                        PlaylistsTabBody(
+                                            playlists = playlistUiModels,
+                                            favoriteTracks = favoriteTracks,
+                                            onCreateNewPlaylist = { showCreatePlaylistDialog = true },
+                                            onOpenFavorites = { showingFavorites = true },
+                                            onOpenPlaylist = { selectedPlaylistId = it.playlist.playlistId },
+                                            onRenamePlaylist = { renamePlaylistTarget = it },
+                                            onDeletePlaylist = { deletePlaylistTarget = it },
+                                            listState = playlistsListState
+                                        )
+                                    }
+                                }
+                            }
+
+                            LibraryTab.ALBUMS -> {
+                                val group = selectedAlbumGroup
+                                if (group == null) {
+                                    GroupListBody(
+                                        groups = albumGroups,
+                                        isAlbum = true,
+                                        emptyMessage = "No albums available yet.",
+                                        onSelectGroup = { selectedAlbumGroup = it },
+                                        onScan = ::triggerScan,
+                                        onImport = { audioPickerLauncher.launch(arrayOf("audio/*")) },
+                                        listState = albumsListState
+                                    )
+                                } else {
                                     DrillDownTrackList(
-                                        headerTitle = "Favorites",
-                                        tracks = favoriteTracks,
+                                        headerTitle = group.name,
+                                        tracks = group.tracks,
                                         currentTrackId = miniPlayer.currentTrack?.id,
                                         favoriteIds = favoriteIds,
-                                        onBack = { showingFavorites = false },
+                                        onBack = { selectedAlbumGroup = null },
                                         onPlayTrack = { t ->
-                                            viewModel.playTrack(t, favoriteTracks)
+                                            viewModel.playTrack(t, group.tracks)
                                             onOpenPlayer()
                                         },
                                         onAddToPlaylist = { playlistTargetTrack = it },
                                         onToggleFavorite = { viewModel.toggleFavorite(it.id) },
+                                        onShareTrack = ::shareTrack,
                                         onShowDetails = { viewModel.openTrackDetails(it) },
                                         onHideTrack = { viewModel.hideTrack(it) },
                                         onDeleteTrack = { deleteConfirmTrack = it },
@@ -449,128 +632,65 @@ fun LibraryScreen(
                                         onAddToQueue = { viewModel.addToQueue(it.id) }
                                     )
                                 }
-                                activePl != null -> {
+                            }
+
+                            LibraryTab.ARTISTS -> {
+                                val group = selectedArtistGroup
+                                if (group == null) {
+                                    GroupListBody(
+                                        groups = artistGroups,
+                                        isAlbum = false,
+                                        emptyMessage = "No artists available yet.",
+                                        onSelectGroup = { selectedArtistGroup = it },
+                                        onScan = ::triggerScan,
+                                        onImport = { audioPickerLauncher.launch(arrayOf("audio/*")) },
+                                        listState = artistsListState
+                                    )
+                                } else {
                                     DrillDownTrackList(
-                                        headerTitle = activePl.playlist.name,
-                                        tracks = activePl.tracks,
+                                        headerTitle = group.name,
+                                        tracks = group.tracks,
                                         currentTrackId = miniPlayer.currentTrack?.id,
                                         favoriteIds = favoriteIds,
-                                        onBack = { selectedPlaylistId = null },
+                                        onBack = { selectedArtistGroup = null },
                                         onPlayTrack = { t ->
-                                            viewModel.playTrack(t, activePl.tracks)
+                                            viewModel.playTrack(t, group.tracks)
                                             onOpenPlayer()
                                         },
                                         onAddToPlaylist = { playlistTargetTrack = it },
                                         onToggleFavorite = { viewModel.toggleFavorite(it.id) },
+                                        onShareTrack = ::shareTrack,
                                         onShowDetails = { viewModel.openTrackDetails(it) },
                                         onHideTrack = { viewModel.hideTrack(it) },
                                         onDeleteTrack = { deleteConfirmTrack = it },
                                         onPlayNext = { viewModel.playNextInQueue(it.id) },
-                                        onAddToQueue = { viewModel.addToQueue(it.id) },
-                                        onRemoveFromPlaylist = { track ->
-                                            viewModel.removeTrackFromPlaylist(activePl.playlist.playlistId, track.id)
-                                        }
-                                    )
-                                }
-                                else -> {
-                                    PlaylistsTabBody(
-                                        playlists = playlistUiModels,
-                                        favoriteTracks = favoriteTracks,
-                                        onCreateNewPlaylist = { showCreatePlaylistDialog = true },
-                                        onOpenFavorites = { showingFavorites = true },
-                                        onOpenPlaylist = { selectedPlaylistId = it.playlist.playlistId },
-                                        onRenamePlaylist = { renamePlaylistTarget = it },
-                                        onDeletePlaylist = { deletePlaylistTarget = it }
+                                        onAddToQueue = { viewModel.addToQueue(it.id) }
                                     )
                                 }
                             }
-                        }
 
-                        LibraryTab.OTHER_AUDIO -> {
-                            TrackListBody(
-                                tracks = otherAudioTracks,
-                                currentTrackId = miniPlayer.currentTrack?.id,
-                                favoriteIds = favoriteIds,
-                                emptyTitle = if (searchQuery.isNotBlank()) "No matching audio" else "No other audio files",
-                                emptySubtitle = "Recordings, voice clips, and other audio appear here.",
-                                onPlayTrack = { t ->
-                                    viewModel.playTrack(t, otherAudioTracks)
-                                    onOpenPlayer()
-                                },
-                                onAddToPlaylist = { playlistTargetTrack = it },
-                                onToggleFavorite = { viewModel.toggleFavorite(it.id) },
-                                onShowDetails = { viewModel.openTrackDetails(it) },
-                                onHideTrack = { viewModel.hideTrack(it) },
-                                onDeleteTrack = { deleteConfirmTrack = it },
-                                onPlayNext = { viewModel.playNextInQueue(it.id) },
-                                onAddToQueue = { viewModel.addToQueue(it.id) },
-                                onScan = ::triggerScan,
-                                onImport = { audioPickerLauncher.launch(arrayOf("audio/*")) }
-                            )
-                        }
-
-                        LibraryTab.ALBUMS -> {
-                            val group = selectedAlbumGroup
-                            if (group == null) {
-                                GroupListBody(
-                                    groups = albumGroups,
-                                    isAlbum = true,
-                                    emptyMessage = "No albums available yet.",
-                                    onSelectGroup = { selectedAlbumGroup = it },
-                                    onScan = ::triggerScan,
-                                    onImport = { audioPickerLauncher.launch(arrayOf("audio/*")) }
-                                )
-                            } else {
-                                DrillDownTrackList(
-                                    headerTitle = group.name,
-                                    tracks = group.tracks,
+                            LibraryTab.OTHER_AUDIO -> {
+                                TrackListBody(
+                                    tracks = otherAudioTracks,
                                     currentTrackId = miniPlayer.currentTrack?.id,
                                     favoriteIds = favoriteIds,
-                                    onBack = { selectedAlbumGroup = null },
+                                    emptyTitle = if (searchQuery.isNotBlank()) "No matching audio" else "No other audio files",
+                                    emptySubtitle = "Recordings, voice clips, and other audio appear here.",
                                     onPlayTrack = { t ->
-                                        viewModel.playTrack(t, group.tracks)
+                                        viewModel.playTrack(t, otherAudioTracks)
                                         onOpenPlayer()
                                     },
                                     onAddToPlaylist = { playlistTargetTrack = it },
                                     onToggleFavorite = { viewModel.toggleFavorite(it.id) },
+                                    onShareTrack = ::shareTrack,
                                     onShowDetails = { viewModel.openTrackDetails(it) },
                                     onHideTrack = { viewModel.hideTrack(it) },
                                     onDeleteTrack = { deleteConfirmTrack = it },
                                     onPlayNext = { viewModel.playNextInQueue(it.id) },
-                                    onAddToQueue = { viewModel.addToQueue(it.id) }
-                                )
-                            }
-                        }
-
-                        LibraryTab.ARTISTS -> {
-                            val group = selectedArtistGroup
-                            if (group == null) {
-                                GroupListBody(
-                                    groups = artistGroups,
-                                    isAlbum = false,
-                                    emptyMessage = "No artists available yet.",
-                                    onSelectGroup = { selectedArtistGroup = it },
+                                    onAddToQueue = { viewModel.addToQueue(it.id) },
                                     onScan = ::triggerScan,
-                                    onImport = { audioPickerLauncher.launch(arrayOf("audio/*")) }
-                                )
-                            } else {
-                                DrillDownTrackList(
-                                    headerTitle = group.name,
-                                    tracks = group.tracks,
-                                    currentTrackId = miniPlayer.currentTrack?.id,
-                                    favoriteIds = favoriteIds,
-                                    onBack = { selectedArtistGroup = null },
-                                    onPlayTrack = { t ->
-                                        viewModel.playTrack(t, group.tracks)
-                                        onOpenPlayer()
-                                    },
-                                    onAddToPlaylist = { playlistTargetTrack = it },
-                                    onToggleFavorite = { viewModel.toggleFavorite(it.id) },
-                                    onShowDetails = { viewModel.openTrackDetails(it) },
-                                    onHideTrack = { viewModel.hideTrack(it) },
-                                    onDeleteTrack = { deleteConfirmTrack = it },
-                                    onPlayNext = { viewModel.playNextInQueue(it.id) },
-                                    onAddToQueue = { viewModel.addToQueue(it.id) }
+                                    onImport = { audioPickerLauncher.launch(arrayOf("audio/*")) },
+                                    listState = otherAudioListState
                                 )
                             }
                         }
@@ -605,19 +725,80 @@ fun LibraryScreen(
                 MiniPlayerStrip(
                     state = miniPlayer,
                     onOpenPlayer = onOpenPlayer,
-                    onTogglePlay = viewModel.coordinator::togglePlayPause
+                    onTogglePlay = viewModel.coordinator::togglePlayPause,
+                    onDragOpenDelta = onDragPlayerOpenDelta,
+                    onDragOpenEnd = onDragPlayerOpenEnd
                 )
             } else {
                 Spacer(modifier = Modifier.navigationBarsPadding())
             }
         }
 
-        // Half-screen 3-line Navigation Drawer overlay
+        // Dedicated left-edge swipe hot-zone (24dp) when drawer is closed: opens 1:1 with finger without blocking vertical lists or pager
+        if (drawerProgress.value < 0.05f) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .padding(top = 64.dp, bottom = 72.dp)
+                    .fillMaxHeight()
+                    .width(24.dp)
+                    .pointerInput(drawerWidthPx) {
+                        val velocityTracker = VelocityTracker()
+                        var accumX = 0f
+                        detectHorizontalDragGestures(
+                            onDragStart = {
+                                accumX = 0f
+                                velocityTracker.resetTracking()
+                            },
+                            onDragEnd = {
+                                val velX = velocityTracker.calculateVelocity().x
+                                if (drawerProgress.value > 0.25f || velX > 520f) {
+                                    openDrawerSmoothly(velX)
+                                } else {
+                                    closeDrawerSmoothly(velX)
+                                }
+                                accumX = 0f
+                            },
+                            onDragCancel = {
+                                closeDrawerSmoothly(0f)
+                                accumX = 0f
+                            },
+                            onHorizontalDrag = { change, dragAmount ->
+                                if (dragAmount > 0f || accumX > 0f) {
+                                    change.consume()
+                                    velocityTracker.addPosition(change.uptimeMillis, change.position)
+                                    accumX += dragAmount
+                                    val frac = (accumX / drawerWidthPx.coerceAtLeast(300f)).coerceIn(0f, 1f)
+                                    scope.launch { drawerProgress.snapTo(frac) }
+                                }
+                            }
+                        )
+                    }
+                    .testTag("drawer_left_edge_swipe_zone")
+            )
+        }
+
+        // Left-Side Full-Height Navigation Drawer overlay with continuous interactive progress
         HalfScreenNavigationOverlay(
-            visible = drawerVisible,
+            progress = drawerProgress.value,
             selectedSection = drawerSection,
             miniPlayer = miniPlayer,
-            onDismiss = { drawerVisible = false },
+            onDismiss = { closeDrawerSmoothly() },
+            onDragDelta = { dx ->
+                val cur = drawerProgress.value
+                val next = (cur + dx / drawerWidthPx.coerceAtLeast(300f)).coerceIn(0f, 1f)
+                scope.launch { drawerProgress.snapTo(next) }
+            },
+            onDragEnd = { velX ->
+                if (velX < -520f || drawerProgress.value < 0.62f) {
+                    closeDrawerSmoothly(velX)
+                } else {
+                    openDrawerSmoothly(velX)
+                }
+            },
+            onDrawerWidthMeasured = { measuredW ->
+                drawerWidthPx = measuredW
+            },
             onSelectSection = { sec ->
                 selectedFolderPath = null
                 selectedPlaylistId = null
@@ -628,7 +809,7 @@ fun LibraryScreen(
             onOpenAudioPicker = { audioPickerLauncher.launch(arrayOf("audio/*")) },
             onScanDevice = ::triggerScan,
             onAddFolder = { folderPickerLauncher.launch(null) },
-            onOpenSettings = { showSettingsSheet = true },
+            onOpenSettings = onOpenSettings,
             onOpenPlayer = onOpenPlayer,
             onTogglePlay = viewModel.coordinator::togglePlayPause
         )
@@ -639,17 +820,6 @@ fun LibraryScreen(
             selectedOrder = settings.sortOrder,
             onSelectOrder = viewModel::setSortOrder,
             onDismiss = { showSortSheet = false }
-        )
-    }
-
-    if (showSettingsSheet) {
-        SettingsSheet(
-            currentTheme = settings.themeMode,
-            hiddenTracks = hiddenTracks,
-            onSelectTheme = viewModel::setThemeMode,
-            onUnhideTrack = viewModel::unhideTrack,
-            onScanLibrary = ::triggerScan,
-            onDismiss = { showSettingsSheet = false }
         )
     }
 

@@ -15,6 +15,7 @@ public:
     void reset();
 
     void setParameters(float tempoRatio, float pitchSemitones);
+    void setQualityMode(int qualityMode, bool smoothTransitions);
 
     bool isUnityBypass() const;
     int getLatencyFrames() const;
@@ -40,12 +41,14 @@ public:
 private:
     static constexpr int kMaxPlanarInFrames = 20480;
     static constexpr int kMaxPlanarOutFrames = 8192;
-    static constexpr int kCrossfadeFrames = 128;
+    static constexpr int kCrossfadeFrames = 768;
 
     void configureStretch();
 
     double sampleRate_ = 48000.0;
     int maxOutFrames_ = 4096;
+    int qualityMode_ = 1; // 0 = Cheaper, 1 = Balanced (split), 2 = Full Studio
+    bool smoothTransitions_ = true;
 
     float targetTempoRatio_ = 1.0f;
     float targetPitchSemitones_ = 0.0f;

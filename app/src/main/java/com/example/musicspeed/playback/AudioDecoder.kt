@@ -189,7 +189,7 @@ class SincStereoResampler(
 
 object AudioDecoder {
     private const val TAG = "AudioDecoder"
-    private const val INITIAL_READY_FRAMES = 22_050 // ~0.46s @ 48kHz -> rapid playback startup
+    private const val INITIAL_READY_FRAMES = 32_768 // ~0.68s @ 48kHz -> rapid, glitch-free playback startup at all tempos
     private const val PUSH_BATCH_FRAMES = 4_096
     private const val MAX_STALL_ITERATIONS = 450 // ~4.5s max codec stall before failing safely
 
@@ -689,6 +689,8 @@ object AudioDecoder {
         uriString: String,
         targetBars: Int = 96
     ): FloatArray = withContext(Dispatchers.IO) {
+        val prevPriority = runCatching { android.os.Process.getThreadPriority(android.os.Process.myTid()) }.getOrNull()
+        runCatching { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND) }
         val uri = Uri.parse(uriString)
         val extractor = MediaExtractor()
         var pfd: ParcelFileDescriptor? = null
@@ -817,6 +819,9 @@ object AudioDecoder {
         } finally {
             runCatching { extractor.release() }
             runCatching { pfd?.close() }
+            if (prevPriority != null) {
+                runCatching { android.os.Process.setThreadPriority(prevPriority) }
+            }
         }
         peaks
     }

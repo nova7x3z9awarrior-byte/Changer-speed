@@ -348,10 +348,11 @@ int main() {
     runFullPipelineAndCheckLoudness("Bass 1.0x +0.10st OFF", bassSig, kSr, 1.0f, 0.10f, reverbOff, 1.50, 0.50);
     runFullPipelineAndCheckLoudness("Mix 1.0x NeutralReverb", mixSig, kSr, 1.0f, 0.0f, neutralReverb, 0.80, 0.60);
 
-    // 5. 6-Control EffectsChain Real-Time Transition & Bounds Verification
+    // 5. 6-Control EffectsChain Real-Time Transition & Normalization Verification
     {
         EffectsChain fx;
         fx.prepare(kSr);
+        fx.setNormalizationEnabled(false);
         ReverbParams offParams;
         offParams.enabled = false;
         fx.setReverbParams(offParams);
@@ -380,6 +381,21 @@ int main() {
                 assert(std::abs(v) <= 0.996f);
             }
         }
+
+        // Verify transparent gated loudness normalization gently lifts quiet track (-28 dBFS) without clipping
+        EffectsChain normFx;
+        normFx.prepare(kSr);
+        normFx.setNormalizationEnabled(true);
+        normFx.setReverbParams(offParams);
+        auto quietSig = generateInstrumentalMixSignal(kSr, kSr * 2, 0.12f);
+        const auto quietInStats = measureStats(quietSig.data(), 0, kSr * 2);
+        for (int pos = 0; pos + 1024 <= kSr * 2; pos += 1024) {
+            normFx.processStereoInterleaved(quietSig.data() + pos * 2, 1024);
+        }
+        const auto normOutStats = measureStats(quietSig.data(), kSr, kSr);
+        assert(normOutStats.rmsDbfs > quietInStats.rmsDbfs + 2.0);
+        assert(normOutStats.clippingPct == 0.0);
+        assert(normOutStats.maxAbs <= 0.996f);
     }
 
     // 6. EOF tail flush & clean reset
@@ -404,6 +420,33 @@ int main() {
         assert(totalFlushed > 0);
         proc.reset();
         assert(proc.flushTail(out.data(), 1024) == 0);
+    }
+
+    // 7. AudioQualityMode presets (Battery Saver / Balanced / Studio) & Limiter toggle
+    {
+        for (int q = 0; q <= 2; ++q) {
+            TimePitchProcessor proc;
+            proc.prepare(kSr, 1024);
+            proc.setQualityMode(q, q != 0);
+            proc.setParameters(1.25f, 2.0f);
+            std::vector<float> out(2048);
+            int consumed = 0;
+            int produced = proc.processChunk(mixSig.data(), 2048, out.data(), 1024, &consumed);
+            assert(produced > 0);
+            for (int i = 0; i < produced * 2; ++i) {
+                assert(std::isfinite(out[i]));
+            }
+        }
+
+        EffectsChain fx;
+        fx.prepare(kSr);
+        fx.setNormalizationEnabled(false);
+        fx.setLimiterEnabled(false);
+        auto clean = generateStereoSine(440.0, 440.0, kSr, 1024, 0.97f);
+        auto copy = clean;
+        fx.processStereoInterleaved(copy.data(), 1024);
+        assert(fx.getLastLimiterGainReductionDb() == 0.0f);
+        fx.setLimiterEnabled(true);
     }
 
     std::cout << "All C++17 Signalsmith Stretch, 6-Param Reverb & Loudness tests passed!" << std::endl;

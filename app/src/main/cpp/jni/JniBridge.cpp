@@ -157,6 +157,23 @@ Java_com_example_musicspeed_dsp_NativeAudioEngine_nativeSetReverbParams(
     );
 }
 
+JNIEXPORT void JNICALL
+Java_com_example_musicspeed_dsp_NativeAudioEngine_nativeSetEngineQualitySettings(
+    JNIEnv* /*env*/,
+    jobject /*thiz*/,
+    jint qualityMode,
+    jboolean smoothTransitions,
+    jboolean limiterEnabled,
+    jboolean normalizationEnabled
+) {
+    getEngine()->setEngineQualitySettings(
+        qualityMode,
+        smoothTransitions == JNI_TRUE,
+        limiterEnabled == JNI_TRUE,
+        normalizationEnabled == JNI_TRUE
+    );
+}
+
 JNIEXPORT jint JNICALL
 Java_com_example_musicspeed_dsp_NativeAudioEngine_nativeRenderAudioBlock(
     JNIEnv* env, jobject /*thiz*/, jfloatArray outStereo, jint numFrames
@@ -182,6 +199,100 @@ Java_com_example_musicspeed_dsp_NativeAudioEngine_nativeGetUnderrunCount(JNIEnv*
 JNIEXPORT jboolean JNICALL
 Java_com_example_musicspeed_dsp_NativeAudioEngine_nativeConsumeStreamDisconnected(JNIEnv* /*env*/, jobject /*thiz*/) {
     return getEngine()->consumeStreamDisconnected() ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jlong JNICALL
+Java_com_example_musicspeed_dsp_NativeAudioEngine_nativeCreateOfflineSession(
+    JNIEnv* /*env*/,
+    jobject /*thiz*/,
+    jint sampleRate,
+    jfloat tempoPercent,
+    jfloat pitchSemitones,
+    jboolean reverbEnabled,
+    jfloat wet,
+    jfloat stereoWidth,
+    jfloat damping,
+    jfloat roomSize,
+    jfloat preDelayMs,
+    jfloat lowCutHz,
+    jint qualityMode,
+    jboolean limiterEnabled,
+    jboolean normalizationEnabled
+) {
+    auto* session = new OfflineDspSession();
+    session->configure(
+        sampleRate,
+        tempoPercent,
+        pitchSemitones,
+        reverbEnabled == JNI_TRUE,
+        wet,
+        stereoWidth,
+        damping,
+        roomSize,
+        preDelayMs,
+        lowCutHz,
+        qualityMode,
+        limiterEnabled == JNI_TRUE,
+        normalizationEnabled == JNI_TRUE
+    );
+    return reinterpret_cast<jlong>(session);
+}
+
+JNIEXPORT jint JNICALL
+Java_com_example_musicspeed_dsp_NativeAudioEngine_nativeProcessOfflineBlock(
+    JNIEnv* env,
+    jobject /*thiz*/,
+    jlong handle,
+    jfloatArray inStereo,
+    jint inFrames,
+    jfloatArray outStereo
+) {
+    if (handle == 0 || !outStereo) return 0;
+    auto* session = reinterpret_cast<OfflineDspSession*>(handle);
+    const jint maxOutFrames = env->GetArrayLength(outStereo) / 2;
+    if (maxOutFrames <= 0) return 0;
+
+    jfloat* inPtr = (inStereo && inFrames > 0) ? env->GetFloatArrayElements(inStereo, nullptr) : nullptr;
+    jfloat* outPtr = env->GetFloatArrayElements(outStereo, nullptr);
+    int produced = 0;
+    if (outPtr) {
+        produced = session->processInputBlock(inPtr, inFrames, outPtr, maxOutFrames);
+    }
+    if (inPtr) env->ReleaseFloatArrayElements(inStereo, inPtr, JNI_ABORT);
+    if (outPtr) env->ReleaseFloatArrayElements(outStereo, outPtr, 0);
+    return produced;
+}
+
+JNIEXPORT jint JNICALL
+Java_com_example_musicspeed_dsp_NativeAudioEngine_nativeFlushOfflineSession(
+    JNIEnv* env,
+    jobject /*thiz*/,
+    jlong handle,
+    jfloatArray outStereo
+) {
+    if (handle == 0 || !outStereo) return 0;
+    auto* session = reinterpret_cast<OfflineDspSession*>(handle);
+    const jint maxOutFrames = env->GetArrayLength(outStereo) / 2;
+    if (maxOutFrames <= 0) return 0;
+
+    jfloat* outPtr = env->GetFloatArrayElements(outStereo, nullptr);
+    int produced = 0;
+    if (outPtr) {
+        produced = session->flushTail(outPtr, maxOutFrames);
+        env->ReleaseFloatArrayElements(outStereo, outPtr, 0);
+    }
+    return produced;
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_musicspeed_dsp_NativeAudioEngine_nativeDestroyOfflineSession(
+    JNIEnv* /*env*/,
+    jobject /*thiz*/,
+    jlong handle
+) {
+    if (handle != 0) {
+        delete reinterpret_cast<OfflineDspSession*>(handle);
+    }
 }
 
 } // extern "C"

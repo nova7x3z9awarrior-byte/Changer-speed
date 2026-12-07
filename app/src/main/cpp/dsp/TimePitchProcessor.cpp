@@ -27,11 +27,33 @@ void TimePitchProcessor::prepare(double sampleRate, int maxOutputFrames) {
 }
 
 void TimePitchProcessor::configureStretch() {
-    // splitComputation = true spreads FFT/STFT computation evenly across audio callbacks
-    // to prevent CPU spikes and callback underruns on mid-range mobile SoCs.
-    stretch_.presetDefault(2, static_cast<float>(sampleRate_), true);
+    const float sr = static_cast<float>(sampleRate_);
+    switch (qualityMode_) {
+        case 0:
+            // Battery Saver: lighter FFT window & split computation
+            stretch_.presetCheaper(2, sr, true);
+            break;
+        case 2:
+            // Studio Quality: full-block STFT accuracy
+            stretch_.presetDefault(2, sr, false);
+            break;
+        case 1:
+        default:
+            // Balanced: full default STFT with split computation across callbacks
+            stretch_.presetDefault(2, sr, true);
+            break;
+    }
     appliedStretchPitch_ = currentPitchSemitones_;
     stretch_.setTransposeSemitones(appliedStretchPitch_);
+}
+
+void TimePitchProcessor::setQualityMode(int qualityMode, bool smoothTransitions) {
+    const int clampedMode = std::clamp(qualityMode, 0, 2);
+    smoothTransitions_ = smoothTransitions;
+    if (clampedMode != qualityMode_) {
+        qualityMode_ = clampedMode;
+        configureStretch();
+    }
 }
 
 void TimePitchProcessor::reset() {
@@ -164,11 +186,16 @@ int TimePitchProcessor::processChunk(
         crossfadeRemaining_ = kCrossfadeFrames;
     } else {
         // Smooth live slider updates across blocks with accurate 0.10 semitone precision
-        const float tempoDiff = targetTempoRatio_ - currentTempoRatio_;
-        currentTempoRatio_ = (std::abs(tempoDiff) < 0.001f) ? targetTempoRatio_ : (currentTempoRatio_ + 0.30f * tempoDiff);
+        if (smoothTransitions_) {
+            const float tempoDiff = targetTempoRatio_ - currentTempoRatio_;
+            currentTempoRatio_ = (std::abs(tempoDiff) < 0.001f) ? targetTempoRatio_ : (currentTempoRatio_ + 0.30f * tempoDiff);
 
-        const float pitchDiff = targetPitchSemitones_ - currentPitchSemitones_;
-        currentPitchSemitones_ = (std::abs(pitchDiff) < 0.002f) ? targetPitchSemitones_ : (currentPitchSemitones_ + 0.40f * pitchDiff);
+            const float pitchDiff = targetPitchSemitones_ - currentPitchSemitones_;
+            currentPitchSemitones_ = (std::abs(pitchDiff) < 0.002f) ? targetPitchSemitones_ : (currentPitchSemitones_ + 0.40f * pitchDiff);
+        } else {
+            currentTempoRatio_ = targetTempoRatio_;
+            currentPitchSemitones_ = targetPitchSemitones_;
+        }
 
         if (std::abs(currentPitchSemitones_ - appliedStretchPitch_) > 0.001f) {
             appliedStretchPitch_ = currentPitchSemitones_;

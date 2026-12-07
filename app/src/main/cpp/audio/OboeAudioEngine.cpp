@@ -134,6 +134,8 @@ void OboeAudioEngine::beginStreamingTrack(int sampleRate, int64_t estimatedTotal
     ringWriteFrame_ = 0;
     expectedTotalFrames_ = std::max<int64_t>(0, estimatedTotalFrames);
     eofReached_ = false;
+    atomicRingWrite_.store(0);
+    atomicExpectedTotal_.store(expectedTotalFrames_);
     currentFrame_.store(0);
     trackFinished_.store(false);
     timePitch_.prepare(sourceSampleRate_.load(), 4096);
@@ -177,12 +179,15 @@ void OboeAudioEngine::pushStreamPcm(const float* stereoPcm, int numFrames) {
     if (expectedTotalFrames_ < ringWriteFrame_) {
         expectedTotalFrames_ = ringWriteFrame_;
     }
+    atomicRingWrite_.store(ringWriteFrame_);
+    atomicExpectedTotal_.store(expectedTotalFrames_);
 }
 
 void OboeAudioEngine::markStreamEof() {
     std::lock_guard<std::mutex> lock(dataMutex_);
     eofReached_ = true;
     expectedTotalFrames_ = ringWriteFrame_;
+    atomicExpectedTotal_.store(expectedTotalFrames_);
 }
 
 void OboeAudioEngine::resetForSeek(int64_t targetFrame) {
@@ -191,6 +196,7 @@ void OboeAudioEngine::resetForSeek(int64_t targetFrame) {
     ringStartFrame_ = clamped;
     ringWriteFrame_ = clamped;
     eofReached_ = false;
+    atomicRingWrite_.store(clamped);
     currentFrame_.store(clamped);
     trackFinished_.store(false);
     timePitch_.reset();
@@ -213,9 +219,8 @@ bool OboeAudioEngine::seekInBufferIfAvailable(double positionMs) {
 }
 
 double OboeAudioEngine::getBufferedAheadMs() const {
-    std::lock_guard<std::mutex> lock(dataMutex_);
     const int sr = std::max(8000, sourceSampleRate_.load());
-    const int64_t ahead = std::max<int64_t>(0, ringWriteFrame_ - currentFrame_.load());
+    const int64_t ahead = std::max<int64_t>(0, atomicRingWrite_.load() - currentFrame_.load());
     return (static_cast<double>(ahead) / static_cast<double>(sr)) * 1000.0;
 }
 
@@ -234,6 +239,8 @@ void OboeAudioEngine::clearTrack() {
     ringWriteFrame_ = 0;
     expectedTotalFrames_ = 0;
     eofReached_ = false;
+    atomicRingWrite_.store(0);
+    atomicExpectedTotal_.store(0);
     currentFrame_.store(0);
     trackFinished_.store(false);
 }
@@ -299,9 +306,8 @@ double OboeAudioEngine::getPositionMs() const {
 }
 
 double OboeAudioEngine::getDurationMs() const {
-    std::lock_guard<std::mutex> lock(dataMutex_);
     const int sr = std::max(8000, sourceSampleRate_.load());
-    return (static_cast<double>(expectedTotalFrames_) / static_cast<double>(sr)) * 1000.0;
+    return (static_cast<double>(atomicExpectedTotal_.load()) / static_cast<double>(sr)) * 1000.0;
 }
 
 bool OboeAudioEngine::consumeTrackFinished() {
@@ -333,6 +339,18 @@ void OboeAudioEngine::setReverbParams(
     reverbParams_.preDelayMs = clampf(preDelayMs, 0.0f, 150.0f);
     reverbParams_.lowCutHz = clampf(lowCutHz, 20.0f, 600.0f);
     paramsDirty_.store(true);
+}
+
+void OboeAudioEngine::setEngineQualitySettings(
+    int qualityMode,
+    bool smoothTransitions,
+    bool limiterEnabled,
+    bool normalizationEnabled
+) {
+    effects_.setLimiterEnabled(limiterEnabled);
+    effects_.setNormalizationEnabled(normalizationEnabled);
+    std::lock_guard<std::mutex> lock(dataMutex_);
+    timePitch_.setQualityMode(qualityMode, smoothTransitions);
 }
 
 void OboeAudioEngine::applyPendingParams() {
@@ -458,6 +476,114 @@ oboe::DataCallbackResult OboeAudioEngine::onAudioReady(
 void OboeAudioEngine::onErrorAfterClose(oboe::AudioStream* /*audioStream*/, oboe::Result /*error*/) {
     // Never block or reacquire stream locks on Oboe's error thread; signal coordinator to recover cleanly.
     streamDisconnected_.store(true);
+}
+
+void OfflineDspSession::configure(
+    int sampleRate,
+    float tempoPercent,
+    float pitchSemitones,
+    bool reverbEnabled,
+    float wet,
+    float stereoWidth,
+    float damping,
+    float roomSize,
+    float preDelayMs,
+    float lowCutHz,
+    int qualityMode,
+    bool limiterEnabled,
+    bool normalizationEnabled
+) {
+    const int sr = std::max(8000, sampleRate);
+    tempoRatio_ = clampf(tempoPercent / 100.0f, 0.15f, 5.0f);
+    timePitch_.prepare(sr, 4096);
+    timePitch_.setQualityMode(qualityMode, false);
+    timePitch_.setParameters(static_cast<float>(tempoRatio_), pitchSemitones);
+    timePitch_.reset();
+
+    ReverbParams rp{};
+    rp.enabled = reverbEnabled;
+    rp.wet = clampf(wet, 0.0f, 1.0f);
+    rp.stereoWidth = clampf(stereoWidth, 0.0f, 1.0f);
+    rp.damping = clampf(damping, 0.0f, 1.0f);
+    rp.roomSize = clampf(roomSize, 0.0f, 1.0f);
+    rp.preDelayMs = clampf(preDelayMs, 0.0f, 150.0f);
+    rp.lowCutHz = clampf(lowCutHz, 20.0f, 600.0f);
+
+    effects_.prepare(sr);
+    effects_.setReverbParams(rp);
+    effects_.setLimiterEnabled(limiterEnabled);
+    effects_.setNormalizationEnabled(normalizationEnabled);
+    effects_.reset();
+
+    staging_.clear();
+    staging_.reserve(32768 * 2);
+    stagingFrames_ = 0;
+}
+
+int OfflineDspSession::processInputBlock(
+    const float* inStereo,
+    int inFrames,
+    float* outStereo,
+    int maxOutFrames
+) {
+    if (!outStereo || maxOutFrames <= 0) return 0;
+    if (inStereo && inFrames > 0) {
+        const size_t oldSz = static_cast<size_t>(stagingFrames_) * 2;
+        const size_t addSz = static_cast<size_t>(inFrames) * 2;
+        if (staging_.size() < oldSz + addSz) {
+            staging_.resize(oldSz + addSz);
+        }
+        std::memcpy(staging_.data() + oldSz, inStereo, addSz * sizeof(float));
+        stagingFrames_ += inFrames;
+    }
+
+    int totalOut = 0;
+    while (stagingFrames_ > 0 && totalOut < maxOutFrames) {
+        const int outSpace = std::min(2048, maxOutFrames - totalOut);
+        const int minNeeded = std::max(1, timePitch_.computeRequiredInputFrames(outSpace));
+        if (stagingFrames_ < minNeeded && inFrames > 0) {
+            // Wait for more input chunks unless flushing
+            break;
+        }
+        int consumed = 0;
+        const int produced = timePitch_.processChunk(
+            staging_.data(),
+            stagingFrames_,
+            outStereo + totalOut * 2,
+            outSpace,
+            &consumed
+        );
+        if (produced > 0) {
+            effects_.processStereoInterleaved(outStereo + totalOut * 2, produced);
+            totalOut += produced;
+        }
+        const int used = std::clamp(consumed, 0, stagingFrames_);
+        if (used > 0) {
+            const int remain = stagingFrames_ - used;
+            if (remain > 0) {
+                std::memmove(staging_.data(), staging_.data() + used * 2, static_cast<size_t>(remain) * 2 * sizeof(float));
+            }
+            stagingFrames_ = remain;
+        } else {
+            break;
+        }
+    }
+    return totalOut;
+}
+
+int OfflineDspSession::flushTail(float* outStereo, int maxOutFrames) {
+    if (!outStereo || maxOutFrames <= 0) return 0;
+    int totalOut = 0;
+    if (stagingFrames_ > 0) {
+        totalOut += processInputBlock(nullptr, 0, outStereo, maxOutFrames);
+    }
+    while (totalOut < maxOutFrames) {
+        const int tail = timePitch_.flushTail(outStereo + totalOut * 2, maxOutFrames - totalOut);
+        if (tail <= 0) break;
+        effects_.processStereoInterleaved(outStereo + totalOut * 2, tail);
+        totalOut += tail;
+    }
+    return totalOut;
 }
 
 } // namespace musicspeed

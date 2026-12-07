@@ -28,7 +28,12 @@ data class AppSettings(
     val reverbParams: ReverbParameters = BuiltInReverbPreset.DEFAULT_NEUTRAL.params,
     val shuffleEnabled: Boolean = false,
     val playbackMode: PlaybackMode = PlaybackMode.PLAY_TO_END,
-    val stopAtOption: StopPlayingAtOption = StopPlayingAtOption.AFTER_CURRENT_TRACK
+    val stopAtOption: StopPlayingAtOption = StopPlayingAtOption.AFTER_CURRENT_TRACK,
+    val audioQualityMode: AudioQualityMode = AudioQualityMode.BALANCED,
+    val smoothTransitions: Boolean = true,
+    val limiterEnabled: Boolean = true,
+    val backgroundPlaybackEnabled: Boolean = true,
+    val loudnessNormalizationEnabled: Boolean = true
 )
 
 class SettingsRepository(private val context: Context) {
@@ -37,6 +42,7 @@ class SettingsRepository(private val context: Context) {
     private object Keys {
         val SETTINGS_JSON = stringPreferencesKey("app_settings_json")
         val LAST_TRACK_ID = stringPreferencesKey("last_track_id")
+        val LAST_MEDIASTORE_VERSION = stringPreferencesKey("last_mediastore_version")
     }
 
     val settingsFlow: Flow<AppSettings> = context.settingsDataStore.data
@@ -54,6 +60,10 @@ class SettingsRepository(private val context: Context) {
         .catch { emit(emptyPreferences()) }
         .map { it[Keys.LAST_TRACK_ID] }
 
+    val lastMediaStoreVersionFlow: Flow<String?> = context.settingsDataStore.data
+        .catch { emit(emptyPreferences()) }
+        .map { it[Keys.LAST_MEDIASTORE_VERSION] }
+
     suspend fun updateSettings(transform: (AppSettings) -> AppSettings) {
         context.settingsDataStore.edit { prefs ->
             val current = prefs[Keys.SETTINGS_JSON]?.let {
@@ -68,6 +78,13 @@ class SettingsRepository(private val context: Context) {
         context.settingsDataStore.edit { prefs ->
             if (trackId == null) prefs.remove(Keys.LAST_TRACK_ID)
             else prefs[Keys.LAST_TRACK_ID] = trackId
+        }
+    }
+
+    suspend fun setLastMediaStoreVersion(versionSignature: String?) {
+        context.settingsDataStore.edit { prefs ->
+            if (versionSignature == null) prefs.remove(Keys.LAST_MEDIASTORE_VERSION)
+            else prefs[Keys.LAST_MEDIASTORE_VERSION] = versionSignature
         }
     }
 }

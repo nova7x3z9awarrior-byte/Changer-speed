@@ -28,10 +28,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.example.musicspeed.core.ui.PlaylistCollageArtwork
-import com.example.musicspeed.core.ui.TrackArtworkBox
 import com.example.musicspeed.core.util.FormatUtils
 import com.example.musicspeed.data.local.entity.TrackEntity
-import com.example.musicspeed.domain.model.AppThemeMode
 import com.example.musicspeed.domain.model.SortOrder
 import com.example.musicspeed.feature.PlaylistUiModel
 import com.example.musicspeed.feature.TrackDetailsUiState
@@ -367,126 +365,6 @@ fun DeleteTrackConfirmationDialog(
             TextButton(onClick = onDismiss) { Text("Cancel") }
         }
     )
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun SettingsSheet(
-    currentTheme: AppThemeMode,
-    hiddenTracks: List<TrackEntity>,
-    onSelectTheme: (AppThemeMode) -> Unit,
-    onUnhideTrack: (TrackEntity) -> Unit,
-    onScanLibrary: () -> Unit,
-    onDismiss: () -> Unit
-) {
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        containerColor = MaterialTheme.colorScheme.surface
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 20.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
-        ) {
-            Text("Settings", style = MaterialTheme.typography.titleLarge)
-            HorizontalDivider(color = MaterialTheme.colorScheme.outline)
-
-            Text("Theme", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                AppThemeMode.entries.forEach { mode ->
-                    val selected = currentTheme == mode
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
-                        border = BorderStroke(
-                            1.dp,
-                            if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
-                        ),
-                        modifier = Modifier
-                            .weight(1f)
-                            .defaultMinSize(minHeight = 48.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable { onSelectTheme(mode) }
-                            .testTag("settings_theme_${mode.name.lowercase()}")
-                    ) {
-                        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(10.dp)) {
-                            Text(
-                                text = mode.displayName,
-                                style = MaterialTheme.typography.labelLarge,
-                                color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
-                            )
-                        }
-                    }
-                }
-            }
-
-            HorizontalDivider(color = MaterialTheme.colorScheme.outline)
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "Hidden Songs (${hiddenTracks.size})",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.primary
-                )
-                TextButton(onClick = onScanLibrary) {
-                    Text("Rescan Device")
-                }
-            }
-
-            if (hiddenTracks.isEmpty()) {
-                Text(
-                    text = "No hidden songs. Use a song's three-dot menu to hide tracks without deleting files.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            } else {
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 200.dp)
-                ) {
-                    items(hiddenTracks, key = { it.id }) { track ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .defaultMinSize(minHeight = 48.dp)
-                                .padding(vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            TrackArtworkBox(track.uriString, track.albumId, size = 38.dp)
-                            Column(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .padding(horizontal = 10.dp)
-                            ) {
-                                Text(track.title, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text(track.artist, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
-                            }
-                            TextButton(onClick = { onUnhideTrack(track) }) {
-                                Text("Restore")
-                            }
-                        }
-                    }
-                }
-            }
-
-            Text(
-                text = "Audio Engine: Signalsmith Stretch + 32-bit float Oboe/AudioTrack pipeline (100% offline)",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(bottom = 12.dp)
-            )
-        }
-    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

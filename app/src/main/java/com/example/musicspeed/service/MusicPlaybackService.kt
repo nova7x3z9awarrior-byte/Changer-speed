@@ -157,7 +157,18 @@ class MusicPlaybackService : Service() {
             artBitmap = if (state?.currentTrack?.id == lastArtTrackId) lastArtBitmap else null
         )
         startForeground(NOTIFICATION_ID, notif)
-        return START_STICKY
+        return if (coordinator?.isBackgroundPlaybackEnabled() != false) START_STICKY else START_NOT_STICKY
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        val coordinator = (application as? MusicSpeedApplication)?.playbackCoordinator
+        if (coordinator?.isBackgroundPlaybackEnabled() == false) {
+            coordinator.releaseForTaskRemoval()
+            abandonAudioFocus()
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+        }
+        super.onTaskRemoved(rootIntent)
     }
 
     override fun onBind(intent: Intent?): IBinder? = null

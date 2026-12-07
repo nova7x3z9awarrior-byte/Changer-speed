@@ -101,6 +101,76 @@ object NativeAudioEngine {
         }
     }
 
+    fun setEngineQualitySettings(
+        qualityMode: Int,
+        smoothTransitions: Boolean,
+        limiterEnabled: Boolean,
+        normalizationEnabled: Boolean = true
+    ) {
+        if (isLoaded) {
+            nativeSetEngineQualitySettings(
+                qualityMode,
+                smoothTransitions,
+                limiterEnabled,
+                normalizationEnabled
+            )
+        }
+    }
+
+    fun createOfflineSession(
+        sampleRate: Int,
+        tempoPercent: Float,
+        pitchSemitones: Float,
+        reverbEnabled: Boolean,
+        wet: Float,
+        stereoWidth: Float,
+        damping: Float,
+        roomSize: Float,
+        preDelayMs: Float,
+        lowCutHz: Float,
+        qualityMode: Int,
+        limiterEnabled: Boolean,
+        normalizationEnabled: Boolean
+    ): Long {
+        if (!isLoaded) return 0L
+        return nativeCreateOfflineSession(
+            sampleRate,
+            tempoPercent,
+            pitchSemitones,
+            reverbEnabled,
+            wet,
+            stereoWidth,
+            damping,
+            roomSize,
+            preDelayMs,
+            lowCutHz,
+            qualityMode,
+            limiterEnabled,
+            normalizationEnabled
+        )
+    }
+
+    fun processOfflineBlock(
+        handle: Long,
+        inStereo: FloatArray,
+        inFrames: Int,
+        outStereo: FloatArray
+    ): Int {
+        if (!isLoaded || handle == 0L || inFrames <= 0) return 0
+        return nativeProcessOfflineBlock(handle, inStereo, inFrames, outStereo)
+    }
+
+    fun flushOfflineSession(handle: Long, outStereo: FloatArray): Int {
+        if (!isLoaded || handle == 0L) return 0
+        return nativeFlushOfflineSession(handle, outStereo)
+    }
+
+    fun destroyOfflineSession(handle: Long) {
+        if (isLoaded && handle != 0L) {
+            nativeDestroyOfflineSession(handle)
+        }
+    }
+
     fun renderAudioBlock(outStereo: FloatArray, numFrames: Int): Int {
         if (!isLoaded || numFrames <= 0) return 0
         return nativeRenderAudioBlock(outStereo, numFrames)
@@ -140,6 +210,35 @@ object NativeAudioEngine {
         preDelayMs: Float,
         lowCutHz: Float
     )
+    private external fun nativeSetEngineQualitySettings(
+        qualityMode: Int,
+        smoothTransitions: Boolean,
+        limiterEnabled: Boolean,
+        normalizationEnabled: Boolean
+    )
+    private external fun nativeCreateOfflineSession(
+        sampleRate: Int,
+        tempoPercent: Float,
+        pitchSemitones: Float,
+        reverbEnabled: Boolean,
+        wet: Float,
+        stereoWidth: Float,
+        damping: Float,
+        roomSize: Float,
+        preDelayMs: Float,
+        lowCutHz: Float,
+        qualityMode: Int,
+        limiterEnabled: Boolean,
+        normalizationEnabled: Boolean
+    ): Long
+    private external fun nativeProcessOfflineBlock(
+        handle: Long,
+        inStereo: FloatArray,
+        inFrames: Int,
+        outStereo: FloatArray
+    ): Int
+    private external fun nativeFlushOfflineSession(handle: Long, outStereo: FloatArray): Int
+    private external fun nativeDestroyOfflineSession(handle: Long)
     private external fun nativeRenderAudioBlock(outStereo: FloatArray, numFrames: Int): Int
     private external fun nativeGetOutputLatencyMs(): Double
     private external fun nativeGetUnderrunCount(): Long

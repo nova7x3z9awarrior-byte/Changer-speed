@@ -41,8 +41,8 @@ fun WaveformBarView(
     onSeekMs: (Long) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val activeBarColor = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.86f)
-    val inactiveBarColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+    val activeBarColor = MaterialTheme.colorScheme.primary
+    val inactiveBarColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.42f)
     val currentPosMs by rememberUpdatedState(positionMs)
     val currentDurMs by rememberUpdatedState(durationMs)
     val currentOnSeek by rememberUpdatedState(onSeekMs)
@@ -148,12 +148,31 @@ fun CompactEffectSliderRow(
     modifier: Modifier = Modifier,
     centerValue: Float? = null,
     unitSuffix: String = "",
-    decimals: Int = 0
+    decimals: Int = 0,
+    isActiveTint: Boolean = true,
+    showResetButton: Boolean = true,
+    activeTrackHighlight: Boolean = false,
+    compactVertical: Boolean = false,
+    sliderTestTag: String = "${testTagPrefix}_slider"
 ) {
     var showManualDialog by remember { mutableStateOf(false) }
     val latestValue by rememberUpdatedState(value)
     val latestOnChange by rememberUpdatedState(onValueChange)
     val scope = rememberCoroutineScope()
+
+    val mutedGray = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f)
+    val accentColor = if (isActiveTint) MaterialTheme.colorScheme.primary else mutedGray
+    val labelColor = if (showResetButton || isActiveTint) {
+        MaterialTheme.colorScheme.onBackground
+    } else {
+        mutedGray
+    }
+    val activeTrackColor = if (activeTrackHighlight) {
+        if (isActiveTint) MaterialTheme.colorScheme.primary.copy(alpha = 0.72f)
+        else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.42f)
+    } else {
+        MaterialTheme.colorScheme.surfaceVariant
+    }
 
     fun valueToSliderFraction(v: Float): Float {
         val clamped = v.coerceIn(minValue, maxValue)
@@ -184,56 +203,84 @@ fun CompactEffectSliderRow(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 4.dp)
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.titleMedium.copy(fontSize = 16.sp, fontWeight = FontWeight.Medium),
-                color = MaterialTheme.colorScheme.onBackground,
-                modifier = Modifier.weight(1f)
+            .padding(
+                horizontal = 16.dp,
+                vertical = if (compactVertical) 1.dp else 4.dp
             )
-            TextButton(
-                onClick = { showManualDialog = true },
-                modifier = Modifier
-                    .defaultMinSize(minHeight = 48.dp)
-                    .testTag("${testTagPrefix}_value_button")
+    ) {
+        if (showResetButton) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = formattedValue,
+                    text = label,
                     style = MaterialTheme.typography.titleMedium.copy(fontSize = 16.sp, fontWeight = FontWeight.Medium),
-                    color = MaterialTheme.colorScheme.primary
+                    color = labelColor,
+                    modifier = Modifier.weight(1f)
                 )
-            }
-            Box(
-                modifier = Modifier.weight(1f),
-                contentAlignment = Alignment.CenterEnd
-            ) {
-                IconButton(
-                    onClick = { latestOnChange(defaultValue.coerceIn(minValue, maxValue)) },
+                TextButton(
+                    onClick = { showManualDialog = true },
                     modifier = Modifier
-                        .size(48.dp)
-                        .testTag("${testTagPrefix}_reset_button")
+                        .defaultMinSize(minHeight = 48.dp)
+                        .testTag("${testTagPrefix}_value_button")
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Refresh,
-                        contentDescription = "Reset $label",
-                        tint = MaterialTheme.colorScheme.onBackground
+                    Text(
+                        text = formattedValue,
+                        style = MaterialTheme.typography.titleMedium.copy(fontSize = 16.sp, fontWeight = FontWeight.Medium),
+                        color = accentColor
                     )
                 }
+                Box(
+                    modifier = Modifier.weight(1f),
+                    contentAlignment = Alignment.CenterEnd
+                ) {
+                    IconButton(
+                        onClick = { latestOnChange(defaultValue.coerceIn(minValue, maxValue)) },
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("${testTagPrefix}_reset_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = "Reset $label",
+                            tint = MaterialTheme.colorScheme.onBackground
+                        )
+                    }
+                }
+            }
+        } else {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.5.sp, fontWeight = FontWeight.Normal),
+                    color = labelColor
+                )
+                Text(
+                    text = formattedValue,
+                    style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.5.sp, fontWeight = FontWeight.Normal),
+                    color = accentColor,
+                    modifier = Modifier.testTag("${testTagPrefix}_value_label")
+                )
             }
         }
 
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(if (compactVertical) 44.dp else 48.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             StepRepeatIconButton(
                 isPlus = false,
                 enabled = value > minValue + 0.0001f,
+                isActiveTint = isActiveTint,
                 contentDescription = "Decrease $label",
                 testTag = "${testTagPrefix}_minus_button",
                 onStep = { latestOnChange((latestValue - step).coerceIn(minValue, maxValue)) },
@@ -247,19 +294,20 @@ fun CompactEffectSliderRow(
                 },
                 valueRange = 0f..1f,
                 colors = SliderDefaults.colors(
-                    thumbColor = MaterialTheme.colorScheme.primary,
-                    activeTrackColor = MaterialTheme.colorScheme.surfaceVariant,
+                    thumbColor = accentColor,
+                    activeTrackColor = activeTrackColor,
                     inactiveTrackColor = MaterialTheme.colorScheme.surfaceVariant
                 ),
                 modifier = Modifier
                     .weight(1f)
                     .padding(horizontal = 4.dp)
-                    .testTag("${testTagPrefix}_slider")
+                    .testTag(sliderTestTag)
             )
 
             StepRepeatIconButton(
                 isPlus = true,
                 enabled = value < maxValue - 0.0001f,
+                isActiveTint = isActiveTint,
                 contentDescription = "Increase $label",
                 testTag = "${testTagPrefix}_plus_button",
                 onStep = { latestOnChange((latestValue + step).coerceIn(minValue, maxValue)) },
@@ -321,6 +369,7 @@ fun CompactEffectSliderRow(
 private fun StepRepeatIconButton(
     isPlus: Boolean,
     enabled: Boolean,
+    isActiveTint: Boolean,
     contentDescription: String,
     testTag: String,
     onStep: () -> Unit,
@@ -365,10 +414,15 @@ private fun StepRepeatIconButton(
                 }
             }
     ) {
+        val baseTint = if (isActiveTint) {
+            MaterialTheme.colorScheme.onBackground
+        } else {
+            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f)
+        }
         Icon(
             imageVector = if (isPlus) Icons.Rounded.Add else Icons.Rounded.Remove,
             contentDescription = contentDescription,
-            tint = if (enabled) MaterialTheme.colorScheme.onBackground else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
+            tint = if (enabled) baseTint else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
         )
     }
 }

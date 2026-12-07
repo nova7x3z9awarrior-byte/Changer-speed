@@ -176,6 +176,13 @@ class MusicSpeedUnitTest {
         assertEquals(PlaybackMode.PLAY_TO_END, PlaybackMode.entries.first())
         assertTrue(StopPlayingAtOption.AFTER_CURRENT_TRACK.minutes == 0)
         assertTrue(StopPlayingAtOption.MIN_30.minutes == 30)
+        assertEquals(listOf(0, 1, 2), com.example.musicspeed.domain.model.AudioQualityMode.entries.map { it.nativeMode })
+        val appDefaults = com.example.musicspeed.data.datastore.AppSettings()
+        assertEquals(com.example.musicspeed.domain.model.AudioQualityMode.BALANCED, appDefaults.audioQualityMode)
+        assertTrue(appDefaults.smoothTransitions)
+        assertTrue(appDefaults.limiterEnabled)
+        assertTrue(appDefaults.loudnessNormalizationEnabled)
+        assertTrue(appDefaults.backgroundPlaybackEnabled)
 
         for (preset in BuiltInReverbPreset.entries) {
             val p: ReverbParameters = preset.params
