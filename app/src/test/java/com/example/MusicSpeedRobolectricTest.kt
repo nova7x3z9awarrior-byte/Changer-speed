@@ -27,7 +27,9 @@ import com.example.musicspeed.domain.model.AudioQualityMode
 import com.example.musicspeed.domain.model.BuiltInReverbPreset
 import com.example.musicspeed.feature.DrawerSection
 import com.example.musicspeed.feature.MainViewModel
+import com.example.musicspeed.feature.library.DrawerMotionState
 import com.example.musicspeed.feature.library.HalfScreenNavigationOverlay
+import com.example.musicspeed.feature.library.TrackListBody
 import com.example.musicspeed.feature.library.TrackRowItem
 import com.example.musicspeed.feature.player.ReverbExpandedPanel
 import com.example.musicspeed.feature.settings.SettingsScreenContent
@@ -364,5 +366,90 @@ class MusicSpeedRobolectricTest {
         } finally {
             db.close()
         }
+    }
+
+    @Test
+    fun `fast scroll displays thumb without title or thumbnail preview popup`() {
+        val sampleTracks = (1..25).map { idx ->
+            TrackEntity(
+                id = "t_$idx",
+                uriString = "file:///music/song_$idx.mp3",
+                title = "Track $idx",
+                artist = "Artist $idx",
+                album = "Album",
+                durationMs = 180_000L,
+                format = "MP3",
+                sizeBytes = 3_000_000L
+            )
+        }
+
+        composeRule.setContent {
+            MusicSpeedTheme {
+                TrackListBody(
+                    tracks = sampleTracks,
+                    currentTrackId = null,
+                    favoriteIds = emptySet(),
+                    emptyTitle = "Empty",
+                    emptySubtitle = "None",
+                    onPlayTrack = {},
+                    onAddToPlaylist = {},
+                    onToggleFavorite = {},
+                    onShareTrack = {},
+                    onShowDetails = {},
+                    onHideTrack = {},
+                    onDeleteTrack = {},
+                    onPlayNext = {},
+                    onAddToQueue = {},
+                    onScan = {},
+                    onImport = {}
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("fast_scroll_thumb").assertExists()
+        composeRule.onNodeWithTag("fast_scroll_thumb").performTouchInput {
+            swipeDown()
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("fast_scroll_preview").assertDoesNotExist()
+    }
+
+    @Test
+    fun `drawer motion state updates progress synchronously without blocking and overlay obeys progressProvider`() {
+        val motion = DrawerMotionState(initialOpen = false)
+        assertFalse(motion.isVisible)
+        assertEquals(0f, motion.currentProgress(), 0.001f)
+
+        motion.drawerWidthPx = 600f
+        motion.setDragAccumulated(150f)
+        assertTrue(motion.isVisible)
+        assertEquals(0.25f, motion.currentProgress(), 0.001f)
+
+        var dismissed = false
+        composeRule.setContent {
+            MusicSpeedTheme {
+                HalfScreenNavigationOverlay(
+                    visible = motion.isVisible,
+                    progressProvider = motion::currentProgress,
+                    selectedSection = DrawerSection.LIBRARY,
+                    miniPlayer = MiniPlayerState(),
+                    onDismiss = { dismissed = true },
+                    onSelectSection = {},
+                    onOpenRecorder = {},
+                    onOpenAudioPicker = {},
+                    onScanDevice = {},
+                    onAddFolder = {},
+                    onOpenSettings = {},
+                    onOpenPlayer = {}
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("half_screen_drawer").assertExists()
+        composeRule.onNodeWithTag("drawer_scrim").performClick()
+        composeRule.waitForIdle()
+        assertTrue(dismissed)
     }
 }

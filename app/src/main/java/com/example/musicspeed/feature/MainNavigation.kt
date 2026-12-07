@@ -21,6 +21,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
@@ -38,7 +39,7 @@ fun MusicSpeedAppShell(
     viewModel: MainViewModel
 ) {
     val navController = rememberNavController()
-    val statusMsg by viewModel.statusMessage.collectAsState()
+    val statusMsg by viewModel.statusMessage.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
 
@@ -158,7 +159,7 @@ fun MusicSpeedAppShell(
             }
         }
 
-        if (isPlayerVisible || playerExpandProgress.value > 0.005f) {
+        if (isPlayerVisible) {
             BackHandler {
                 closePlayerSmoothly(0f)
             }

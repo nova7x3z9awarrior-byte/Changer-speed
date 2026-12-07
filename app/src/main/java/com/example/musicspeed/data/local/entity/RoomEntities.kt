@@ -2,10 +2,17 @@ package com.example.musicspeed.data.local.entity
 
 import androidx.compose.runtime.Immutable
 import androidx.room.Entity
+import androidx.room.Index
 import androidx.room.PrimaryKey
 
 @Immutable
-@Entity(tableName = "tracks")
+@Entity(
+    tableName = "tracks",
+    indices = [
+        Index(value = ["lastModifiedMs"]),
+        Index(value = ["isMusic", "lastModifiedMs"])
+    ]
+)
 data class TrackEntity(
     @PrimaryKey val id: String,
     val uriString: String,
@@ -34,7 +41,10 @@ data class PlaybackHistoryEntity(
 )
 
 @Immutable
-@Entity(tableName = "playback_queue")
+@Entity(
+    tableName = "playback_queue",
+    indices = [Index(value = ["position"]), Index(value = ["trackId"])]
+)
 data class QueueItemEntity(
     @PrimaryKey(autoGenerate = true) val queueId: Long = 0L,
     val trackId: String,
@@ -66,7 +76,8 @@ data class PlaylistEntity(
 @Immutable
 @Entity(
     tableName = "playlist_tracks",
-    primaryKeys = ["playlistId", "trackId"]
+    primaryKeys = ["playlistId", "trackId"],
+    indices = [Index(value = ["trackId"])]
 )
 data class PlaylistTrackEntity(
     val playlistId: Long,

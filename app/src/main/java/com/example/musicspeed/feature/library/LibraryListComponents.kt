@@ -130,17 +130,7 @@ fun TrackListBody(
         }
         LazyListFastScrollbar(
             listState = listState,
-            itemCount = tracks.size,
-            previewForIndex = { idx ->
-                tracks.getOrNull(idx)?.let { t ->
-                    FastScrollPreviewItem(
-                        title = t.title,
-                        uriString = t.uriString,
-                        albumId = t.albumId,
-                        lastModifiedMs = t.lastModifiedMs
-                    )
-                }
-            }
+            itemCount = tracks.size
         )
     }
 }
@@ -572,18 +562,7 @@ fun FolderListBody(
                 }
                 LazyListFastScrollbar(
                     listState = listState,
-                    itemCount = folders.size,
-                    previewForIndex = { idx ->
-                        folders.getOrNull(idx)?.let { f ->
-                            val rep = f.tracks.firstOrNull()
-                            FastScrollPreviewItem(
-                                title = f.folderName,
-                                uriString = rep?.uriString,
-                                albumId = rep?.albumId ?: 0L,
-                                lastModifiedMs = rep?.lastModifiedMs ?: 0L
-                            )
-                        }
-                    }
+                    itemCount = folders.size
                 )
             }
         }
@@ -659,18 +638,7 @@ fun GroupListBody(
         }
         LazyListFastScrollbar(
             listState = listState,
-            itemCount = groups.size,
-            previewForIndex = { idx ->
-                groups.getOrNull(idx)?.let { g ->
-                    val rep = g.tracks.firstOrNull()
-                    FastScrollPreviewItem(
-                        title = g.name,
-                        uriString = rep?.uriString,
-                        albumId = rep?.albumId ?: 0L,
-                        lastModifiedMs = rep?.lastModifiedMs ?: 0L
-                    )
-                }
-            }
+            itemCount = groups.size
         )
     }
 }
@@ -742,17 +710,7 @@ fun DrillDownTrackList(
                 }
                 LazyListFastScrollbar(
                     listState = listState,
-                    itemCount = tracks.size,
-                    previewForIndex = { idx ->
-                        tracks.getOrNull(idx)?.let { t ->
-                            FastScrollPreviewItem(
-                                title = t.title,
-                                uriString = t.uriString,
-                                albumId = t.albumId,
-                                lastModifiedMs = t.lastModifiedMs
-                            )
-                        }
-                    }
+                    itemCount = tracks.size
                 )
             }
         }

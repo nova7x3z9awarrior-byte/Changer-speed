@@ -9,6 +9,7 @@ import android.os.Build
 import android.os.SystemClock
 import android.util.Log
 import androidx.compose.runtime.Immutable
+import com.example.musicspeed.core.util.DevicePerformanceProfile
 import com.example.musicspeed.data.datastore.AppSettings
 import com.example.musicspeed.data.datastore.SettingsRepository
 import com.example.musicspeed.data.local.entity.TrackEntity
@@ -122,6 +123,7 @@ class PlaybackCoordinator(
     private var usingAudioTrackFallback = false
     private var fallbackAudioTrackJob: Job? = null
     private var currentSettings = AppSettings()
+    private val hardwareSpec by lazy { DevicePerformanceProfile.resolve(context) }
     private var isNativeSessionInitialized = false
     private var persistDspJob: Job? = null
     private var lastDspNotifMs = 0L
@@ -356,7 +358,8 @@ class PlaybackCoordinator(
                                 controller = controller,
                                 shouldPauseProduction = {
                                     val tempoRatio = (_uiState.value.dspState.tempoPercent / 100.0).coerceAtLeast(1.0)
-                                    val highWaterMs = (14_000.0 * tempoRatio).coerceAtMost(21_000.0)
+                                    val baseLookahead = if (hardwareSpec.isLowRamDevice) 10_000.0 else 14_000.0
+                                    val highWaterMs = (baseLookahead * tempoRatio).coerceAtMost(hardwareSpec.decodeLookaheadMaxMs)
                                     NativeAudioEngine.getBufferedAheadMs() > highWaterMs
                                 },
                                 onMetadata = { durMs, _ ->

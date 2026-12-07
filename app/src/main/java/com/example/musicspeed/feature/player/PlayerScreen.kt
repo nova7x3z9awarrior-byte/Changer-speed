@@ -39,6 +39,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.musicspeed.core.ui.CompactEffectSliderRow
 import com.example.musicspeed.core.ui.TrackArtworkBox
 import com.example.musicspeed.core.ui.WaveformBarView
@@ -59,14 +60,14 @@ fun PlayerScreen(
     onDragMinimizeEnd: ((Boolean, Float) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
-    val playerState by viewModel.playerState.collectAsState()
-    val playingNext by viewModel.playingNextTrack.collectAsState()
-    val queueItems by viewModel.queueItems.collectAsState()
-    val allTracks by viewModel.allTracks.collectAsState()
-    val customPresets by viewModel.customReverbPresets.collectAsState()
-    val favoriteTrackIds by viewModel.favoriteTrackIds.collectAsState()
-    val playlistUiModels by viewModel.playlistUiModels.collectAsState()
-    val exportState by viewModel.exportState.collectAsState()
+    val playerState by viewModel.playerState.collectAsStateWithLifecycle()
+    val playingNext by viewModel.playingNextTrack.collectAsStateWithLifecycle()
+    val queueItems by viewModel.queueItems.collectAsStateWithLifecycle()
+    val allTracks by viewModel.allTracks.collectAsStateWithLifecycle()
+    val customPresets by viewModel.customReverbPresets.collectAsStateWithLifecycle()
+    val favoriteTrackIds by viewModel.favoriteTrackIds.collectAsStateWithLifecycle()
+    val playlistUiModels by viewModel.playlistUiModels.collectAsStateWithLifecycle()
+    val exportState by viewModel.exportState.collectAsStateWithLifecycle()
 
     var reverbExpanded by remember { mutableStateOf(false) }
     var showOverflowMenu by remember { mutableStateOf(false) }
@@ -869,7 +870,7 @@ private fun PlayerWaveformSection(
     durationMs: Long,
     modifier: Modifier = Modifier
 ) {
-    val positionMs by viewModel.playerPositionMs.collectAsState()
+    val positionMs by viewModel.playerPositionMs.collectAsStateWithLifecycle()
     val safeDur = durationMs.coerceAtLeast(1L)
     val displayPosMs = positionMs.coerceIn(0L, safeDur)
 
@@ -894,7 +895,7 @@ private fun PlayerSeekSliderRow(
     viewModel: MainViewModel,
     durationMs: Long
 ) {
-    val positionMs by viewModel.playerPositionMs.collectAsState()
+    val positionMs by viewModel.playerPositionMs.collectAsStateWithLifecycle()
     var isScrubbing by remember { mutableStateOf(false) }
     var scrubMs by remember { mutableFloatStateOf(0f) }
     val safeDur = durationMs.coerceAtLeast(1L)

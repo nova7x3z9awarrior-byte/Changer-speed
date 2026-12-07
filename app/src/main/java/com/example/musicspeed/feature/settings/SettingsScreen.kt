@@ -28,6 +28,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.musicspeed.core.ui.TrackArtworkBox
 import com.example.musicspeed.data.local.entity.TrackEntity
 import com.example.musicspeed.domain.model.AppThemeMode
@@ -40,10 +41,10 @@ fun SettingsScreen(
     onBack: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val settings by viewModel.settings.collectAsState()
-    val hiddenTracks by viewModel.hiddenTracks.collectAsState()
-    val allTracks by viewModel.allTracks.collectAsState()
-    val isScanning by viewModel.isScanning.collectAsState()
+    val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val hiddenTracks by viewModel.hiddenTracks.collectAsStateWithLifecycle()
+    val allTracks by viewModel.allTracks.collectAsStateWithLifecycle()
+    val isScanning by viewModel.isScanning.collectAsStateWithLifecycle()
 
     val context = LocalContext.current
     val audioPermission = remember {

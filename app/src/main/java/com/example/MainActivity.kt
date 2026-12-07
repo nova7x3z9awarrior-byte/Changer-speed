@@ -7,8 +7,8 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.musicspeed.feature.MainViewModel
 import com.example.musicspeed.feature.MusicSpeedAppShell
 import com.example.ui.theme.MusicSpeedTheme
@@ -25,7 +25,7 @@ class MainActivity : ComponentActivity() {
         handleIncomingAudioIntent(intent)
 
         setContent {
-            val settings by viewModel.settings.collectAsState()
+            val settings by viewModel.settings.collectAsStateWithLifecycle()
             MusicSpeedTheme(themeMode = settings.themeMode) {
                 MusicSpeedAppShell(viewModel = viewModel)
             }

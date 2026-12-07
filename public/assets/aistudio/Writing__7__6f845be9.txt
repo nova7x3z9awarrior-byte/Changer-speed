@@ -1,0 +1,582 @@
+COMPLETE PERFORMANCE OPTIMIZATION AND GESTURE FIXES
+
+Music Speed Changer – Android Application
+
+You are working on my existing Android Music Speed Changer application.
+
+Your task is to investigate, optimize, and fix four specific areas of the existing application:
+
+1. Library scrolling performance and frame drops.
+2. Fast-scroll preview removal (song title and thumbnail).
+3. Horizontal library tab switching.
+4. Three-bar menu button and left navigation drawer gestures.
+
+IMPORTANT: Do not redesign the application. Do not change its existing visual identity, colors, layout, typography, music-player functionality, or unrelated features. Preserve the current UI wherever possible. Only make changes necessary to fix the issues described below.
+
+Do not merely explain the problems or provide recommendations. Inspect the existing implementation, identify the causes, implement the appropriate fixes, and verify the results.
+
+---
+
+PART 1 – FIX LIBRARY SCROLLING FRAME DROPS AND LAG
+
+1.1 Problem description
+
+The music library currently experiences noticeable lag and frame drops during scrolling.
+
+Scrolling does not feel consistently smooth, especially when moving quickly through a large collection of songs.
+
+The application needs to maintain smooth scrolling even when:
+
+- The library contains hundreds or thousands of audio files.
+- Album artwork is being loaded.
+- The user scrolls rapidly.
+- The currently playing song changes.
+- Favorites or other track-related states update.
+- The user switches between library tabs.
+- Background operations are running.
+
+The target is smooth, responsive scrolling without unnecessary CPU usage, memory allocations, recompositions, or background work.
+
+1.2 Investigate and optimize ArtworkLoader.kt
+
+File:
+"app/src/main/java/com/example/musicspeed/core/ui/ArtworkLoader.kt"
+
+The existing implementation has approximately:
+
+- 22 MB memory cache.
+- 40 MB disk cache.
+- Three concurrent artwork-processing threads.
+- Embedded artwork extraction and bitmap decoding.
+
+The existing implementation can potentially create unnecessary CPU, memory-bandwidth, and storage-I/O pressure when multiple artwork requests occur during scrolling.
+
+Inspect the complete artwork-loading pipeline.
+
+Implement the following improvements:
+
+1. Prioritize artwork belonging to currently visible list items.
+2. Cancel unnecessary artwork requests when their corresponding items leave the visible viewport.
+3. Deduplicate identical artwork requests so multiple UI components do not decode the same artwork simultaneously.
+4. Avoid repeatedly decoding artwork that is already available in memory or disk cache.
+5. Use appropriate bitmap downsampling based on the actual display size.
+6. Avoid decoding unnecessarily large album artwork for small 50 dp thumbnails.
+7. Prevent excessive concurrent bitmap decoding from competing with UI rendering.
+8. Ensure disk operations and artwork extraction never block the main thread.
+9. Avoid unnecessary bitmap and ImageBitmap conversions.
+10. Ensure cache keys correctly account for the audio URI, album ID, target dimensions, and modification time where appropriate.
+11. Handle cancellation and failures safely.
+12. Avoid unnecessary memory allocations during rapid scrolling.
+
+Do not simply reduce cache sizes without measuring the consequences. Preserve useful caching and artwork quality.
+
+1.3 Optimize Compose recomposition
+
+File:
+"app/src/main/java/com/example/musicspeed/feature/library/LibraryListComponents.kt"
+
+The existing LazyColumn already uses stable item keys and content types. Preserve this good implementation.
+
+Investigate whether individual track rows are recomposing unnecessarily.
+
+Pay particular attention to:
+
+- Current playback state.
+- Favorite state.
+- Artwork state.
+- Track menu state.
+- Frequently updated StateFlows.
+- Callback references passed into track rows.
+
+Implement targeted recomposition optimizations.
+
+Requirements:
+
+1. Changing the current track should not unnecessarily recompose the entire music library.
+2. Changing a favorite should only update the affected row and relevant favorite data.
+3. Artwork loading should not repeatedly trigger unrelated row recompositions.
+4. Opening a three-dot menu should not unnecessarily update other list items.
+5. Preserve stable keys and appropriate content types.
+6. Use derived state and stable state holders where beneficial.
+7. Avoid excessive use of remember or derivedStateOf where it does not provide an actual performance benefit.
+
+Do not introduce complicated abstractions unnecessarily.
+
+1.4 Optimize MainViewModel.kt
+
+File:
+"app/src/main/java/com/example/musicspeed/feature/MainViewModel.kt"
+
+The existing implementation uses several eagerly started StateFlows, including:
+
+- Sorted tracks.
+- Album groups.
+- Artist groups.
+- Folder groups.
+- Playlist UI models.
+- Favorite tracks.
+
+Investigate whether these flows perform unnecessary repeated sorting, grouping, filtering, or data transformations.
+
+Implement improvements so that:
+
+1. Expensive calculations are not repeated without a data change.
+2. Shared calculations are reused wherever possible.
+3. UI collectors do not trigger unnecessary processing.
+4. Background library updates do not cause unnecessary main-thread work.
+5. Sorting and grouping remain correct.
+6. Existing search, playlists, favorites, albums, artists, and folders continue working.
+7. Switching tabs does not trigger a complete library rescan or unnecessary data reload.
+
+Do not blindly change every SharingStarted.Eagerly instance. Determine which flows actually need eager collection and which can safely use lazy or shared processing.
+
+1.5 Scrolling performance requirements
+
+The final implementation must provide:
+
+- Consistently smooth vertical scrolling.
+- No noticeable stuttering when rapidly scrolling.
+- No unnecessary artwork reloads.
+- No repeated full-library calculations during normal scrolling.
+- No unnecessary UI recomposition.
+- No UI-thread disk access or bitmap decoding.
+- No unnecessary background jobs after scrolling stops.
+
+Do not use arbitrary delays to hide performance problems.
+
+---
+
+PART 2 – REMOVE THE FAST-SCROLL SONG TITLE AND THUMBNAIL PREVIEW
+
+2.1 Exact existing implementation
+
+File:
+"app/src/main/java/com/example/musicspeed/feature/library/FastScrollIndicator.kt"
+
+The existing fast-scroll component displays a floating preview while the user drags the fast-scroll bar.
+
+The preview includes:
+
+- The title of the song currently passing through the fast-scroll position.
+- The album thumbnail of that song.
+- A floating popup beside the scrollbar.
+- Preview visibility and fade animations.
+- Cached and asynchronous thumbnail loading.
+
+This entire preview feature must be removed.
+
+2.2 What must be removed
+
+Remove the following elements and their associated implementation:
+
+1. "FastScrollPreviewItem" data class, if no longer needed elsewhere.
+2. "previewForIndex" callback.
+3. "previewItem" state and lookup.
+4. "cachedThumb" artwork lookup.
+5. "asyncThumb" state.
+6. "AlbumArtCache.getCachedThumbnail()" calls used exclusively by the preview.
+7. "AlbumArtCache.loadThumbnailBitmap()" calls used exclusively by the preview.
+8. Preview-specific LaunchedEffect.
+9. Preview-specific thumbnail decoding and asynchronous loading.
+10. Preview alpha animation.
+11. Floating Surface containing the song title and thumbnail.
+12. Preview-specific dimensions, calculations, and unused imports.
+13. Preview-specific test tags, including "fast_scroll_preview", if no longer applicable.
+
+Remove only functionality that belongs to the fast-scroll preview. Do not remove the artwork loader or album artwork functionality used elsewhere in the application.
+
+2.3 What must remain
+
+The fast-scroll bar itself must remain fully functional.
+
+Preserve:
+
+- The slim vertical scrollbar.
+- The draggable thumb.
+- Its existing right-side position.
+- Its existing visual styling and color.
+- Its automatic visibility behavior.
+- Its position tracking.
+- Its ability to jump quickly to different positions in the music list.
+- Tap-to-jump functionality.
+- Drag-to-scroll functionality.
+- Appropriate drag sensitivity.
+
+The user must still be able to drag the scrollbar and navigate through the music library.
+
+The only visible element during fast scrolling should be the scrollbar/thumb itself.
+
+There must be:
+
+- No song title.
+- No album thumbnail.
+- No floating popup.
+- No hidden preview-loading operation.
+
+2.4 Important performance improvement
+
+The existing fast-scroll implementation launches a coroutine for each drag update:
+
+scope.launch {
+    listState.scrollToItem(target)
+}
+
+This pattern also appears in tap and drag handling.
+
+Investigate this carefully.
+
+Launching a new coroutine for every pointer movement can create unnecessary scheduling work during rapid dragging.
+
+Replace this with an appropriately controlled scrolling mechanism.
+
+Requirements:
+
+1. Do not launch an unlimited number of coroutines during drag movement.
+2. Ensure only the latest requested scroll position is processed when appropriate.
+3. Keep scrollbar movement responsive to the user's finger.
+4. Avoid unnecessary repeated scrolling operations.
+5. Preserve tap-to-jump behavior.
+6. Avoid blocking the main thread.
+7. Handle drag cancellation and gesture completion correctly.
+
+Use a safe, lifecycle-aware approach compatible with the existing Compose version.
+
+---
+
+PART 3 – OPTIMIZE HORIZONTAL LIBRARY TAB SWITCHING
+
+3.1 Existing implementation
+
+File:
+"app/src/main/java/com/example/musicspeed/feature/library/LibraryScreen.kt"
+
+The library contains multiple tabs/pages.
+
+The application uses Compose HorizontalPager and rememberPagerState.
+
+The existing implementation includes:
+
+val pagerState = rememberPagerState(
+    initialPage = activeTab.ordinal,
+    pageCount = { LibraryTab.entries.size }
+)
+
+And:
+
+beyondViewportPageCount = 1
+
+The user wants horizontal tab switching to feel smooth, responsive, and natural.
+
+3.2 Problems to investigate
+
+Investigate whether:
+
+- Neighboring pages are being composed unnecessarily.
+- Expensive page content is being recomposed during swiping.
+- Artwork loading increases during tab transitions.
+- StateFlow updates cause unnecessary page recomposition.
+- Tab changes trigger redundant data calculations.
+- Pager state and ViewModel tab state repeatedly update each other.
+- Scroll positions are being recreated or lost.
+- Animations cause unnecessary work.
+
+3.3 Required behavior
+
+The user must be able to swipe naturally between library tabs.
+
+Requirements:
+
+1. Swiping right-to-left moves to the next tab.
+2. Swiping left-to-right moves to the previous tab.
+3. The page should follow the finger naturally.
+4. The transition should be smooth, without stuttering.
+5. The tab indicator should update smoothly and accurately.
+6. The selected tab must remain synchronized with the pager.
+7. Each tab must preserve its own scroll position.
+8. Switching tabs must not cause a full library rescan.
+9. Switching tabs must not unnecessarily reload music data.
+10. Existing music playback must continue uninterrupted.
+11. Existing search, favorites, albums, artists, folders, and playlists must remain functional.
+
+3.4 Pager composition optimization
+
+Investigate the current:
+
+beyondViewportPageCount = 1
+
+Determine whether keeping neighboring pages composed is beneficial or unnecessarily expensive.
+
+Benchmark or otherwise validate the impact before changing it.
+
+If reducing off-screen composition is beneficial, use an appropriate setting while ensuring:
+
+- Scroll positions are preserved.
+- Existing tab state is preserved.
+- Returning to a tab does not unnecessarily reload its content.
+- The active page remains responsive.
+- No blank page or flicker appears during transitions.
+
+Do not sacrifice user experience simply to reduce composition count.
+
+3.5 Prevent redundant state synchronization
+
+Inspect all synchronization between:
+
+- "pagerState.currentPage"
+- "viewModel.libraryTab"
+- Selected tab indicators.
+- Page-specific list states.
+
+Avoid unnecessary repeated animations or state updates when the selected tab has not actually changed.
+
+Use appropriate snapshotFlow, derived state, or effects only where necessary.
+
+Do not introduce infinite synchronization loops between the pager and ViewModel.
+
+---
+
+PART 4 – FIX THE THREE-BAR MENU AND LEFT NAVIGATION DRAWER
+
+4.1 Existing implementation
+
+Files:
+
+"app/src/main/java/com/example/musicspeed/feature/library/LibraryScreen.kt"
+
+"app/src/main/java/com/example/musicspeed/feature/library/HalfScreenDrawer.kt"
+
+The application has a three-bar hamburger menu in the upper-left corner.
+
+Pressing it opens the navigation drawer from the left side.
+
+The drawer also supports swipe gestures.
+
+The user wants the drawer to feel responsive, smooth, and natural.
+
+4.2 Existing gesture implementation concerns
+
+In LibraryScreen.kt, the drawer currently uses an Animatable:
+
+val drawerProgress = remember { Animatable(0f) }
+
+The implementation includes spring-based animations.
+
+The current edge gesture configuration uses approximately:
+
+val edgeWidth = 24.dp
+
+The drawer opening threshold is approximately 25% progress, with a velocity alternative around 520 px/s.
+
+The drag implementation also uses coroutine launches to update drawer animation state.
+
+These are areas that need careful inspection.
+
+The narrow edge region and gesture thresholds may make opening the drawer feel less sensitive than desired.
+
+Multiple coroutine launches during pointer movement may also introduce unnecessary work.
+
+4.3 Required drawer opening behavior
+
+The user wants:
+
+1. The drawer to open from the left side.
+2. The left-edge swipe detection area to be sufficiently accessible.
+3. The drawer to respond to a small intentional horizontal movement.
+4. The drawer to follow the user's finger continuously.
+5. The drawer must not require an unusually long swipe.
+6. The drawer should open smoothly when the gesture is released after a reasonable opening movement.
+7. The hamburger button must continue opening and closing the drawer.
+8. The drawer should settle naturally using an appropriate spring animation.
+
+The drawer must not accidentally open when the user is simply scrolling vertically.
+
+4.4 Required drawer closing behavior
+
+The user must be able to:
+
+- Swipe left from anywhere inside the drawer to close it.
+- Tap outside the drawer to close it.
+- Press the hamburger button to toggle it.
+- Use the Android back button to close it.
+
+The drawer must close smoothly and consistently.
+
+4.5 Gesture conflict prevention
+
+This is especially important.
+
+The drawer must coexist correctly with:
+
+- Vertical music-library scrolling.
+- Horizontal library tab swiping.
+- Mini-player gestures.
+- Full-player gestures.
+- Android system back gestures.
+- Edge-to-edge navigation behavior.
+
+Do not implement gesture handling in a way that blocks normal list scrolling or makes tab switching difficult.
+
+Inspect both LibraryScreen.kt and HalfScreenDrawer.kt.
+
+Check whether gesture handling is duplicated or conflicting between the two components.
+
+Use a clear and consistent gesture ownership strategy.
+
+4.6 Animation and performance requirements
+
+The drawer should:
+
+- Track the finger without noticeable delay.
+- Avoid jumps during dragging.
+- Avoid excessive recomposition.
+- Avoid launching unnecessary coroutines for every pointer movement.
+- Use appropriate spring settling.
+- Maintain correct scrim and drawer positions.
+- Avoid unnecessary animation work when already fully open or closed.
+
+Preserve the existing drawer design, width, contents, and visual appearance unless a small technical adjustment is necessary.
+
+---
+
+PART 5 – PERFORMANCE PROFILING AND VERIFICATION
+
+Do not assume that code changes automatically solve frame drops.
+
+Use available profiling and testing tools where possible.
+
+Investigate:
+
+1. Main-thread execution time during library scrolling.
+2. FrameTimeline and missed frame deadlines.
+3. CPU usage during artwork loading.
+4. Bitmap allocations and garbage collection.
+5. Compose recomposition frequency.
+6. Coroutine creation during fast scrolling.
+7. HorizontalPager composition behavior.
+8. Drawer gesture responsiveness.
+9. Unnecessary StateFlow emissions.
+10. UI-thread disk or database operations.
+
+The application should be tested with a realistically large music library.
+
+Target frame budgets:
+
+Refresh rate| Frame budget
+60 Hz| 16.67 ms
+90 Hz| 11.11 ms
+120 Hz| 8.33 ms
+
+Aim for consistent frame delivery within the device's actual refresh-rate budget.
+
+Do not claim that the application achieves a particular FPS unless it has actually been measured.
+
+If physical-device profiling is unavailable, implement the code-level fixes, run available automated tests, and clearly report which performance improvements remain unverified on hardware.
+
+---
+
+PART 6 – CODE QUALITY AND COMPATIBILITY RULES
+
+These rules are mandatory:
+
+1. Inspect the existing project structure before editing.
+2. Work with the existing Kotlin, Jetpack Compose, Gradle, and Android architecture.
+3. Do not replace existing components unnecessarily.
+4. Do not remove unrelated features.
+5. Do not introduce new dependencies unless genuinely necessary.
+6. Do not change the application name or branding.
+7. Do not redesign the UI.
+8. Do not break audio playback or background playback.
+9. Do not interrupt the current music session when changing tabs.
+10. Preserve all existing library functionality.
+11. Remove unused imports and obsolete preview code.
+12. Avoid introducing memory leaks or unmanaged coroutines.
+13. Use lifecycle-aware state collection and coroutine scopes.
+14. Keep code maintainable and avoid unnecessary abstractions.
+15. Preserve existing tests and add relevant regression tests.
+
+If a proposed optimization risks breaking existing behavior, choose the safer implementation.
+
+---
+
+PART 7 – REQUIRED TESTING CHECKLIST
+
+After implementing the changes, verify the following.
+
+Library scrolling
+
+- [ ] Normal vertical scrolling remains smooth.
+- [ ] Fast vertical scrolling remains responsive.
+- [ ] No unnecessary artwork reloads.
+- [ ] No excessive recompositions.
+- [ ] No crashes with large music libraries.
+- [ ] Playback state updates do not freeze scrolling.
+
+Fast-scroll bar
+
+- [ ] Fast-scroll bar remains visible and functional.
+- [ ] Dragging jumps to the correct list positions.
+- [ ] Tapping the bar jumps to the appropriate position.
+- [ ] Song title preview is completely removed.
+- [ ] Thumbnail preview is completely removed.
+- [ ] No floating popup remains.
+- [ ] No preview artwork decoding occurs.
+- [ ] Dragging does not create excessive coroutines.
+
+Horizontal tabs
+
+- [ ] Left-to-right swipe selects the previous tab.
+- [ ] Right-to-left swipe selects the next tab.
+- [ ] Page movement follows the finger smoothly.
+- [ ] Tab indicator remains synchronized.
+- [ ] Each tab preserves its scroll position.
+- [ ] Switching tabs does not rescan the library.
+- [ ] Playback continues uninterrupted.
+
+Navigation drawer
+
+- [ ] Hamburger button opens the drawer.
+- [ ] Left-edge swipe opens the drawer naturally.
+- [ ] Small intentional horizontal movement is recognized.
+- [ ] Drawer follows the finger smoothly.
+- [ ] Swiping left inside the drawer closes it.
+- [ ] Tapping outside closes it.
+- [ ] Android back closes it.
+- [ ] Vertical list scrolling is not disrupted.
+- [ ] Horizontal tab swiping is not disrupted.
+- [ ] Mini-player and full-player gestures still work.
+
+Stability
+
+- [ ] Debug build succeeds.
+- [ ] Release build succeeds.
+- [ ] No Kotlin compilation errors.
+- [ ] No broken imports or references.
+- [ ] Existing tests pass.
+- [ ] New regression tests pass where applicable.
+
+---
+
+FINAL INSTRUCTIONS
+
+Implement all four requested areas in the existing project.
+
+Prioritize actual performance improvements rather than superficial changes.
+
+The most important objectives are:
+
+1. Eliminate unnecessary scrolling frame drops and lag.
+2. Completely remove the fast-scroll song title and thumbnail preview while preserving the scrollbar.
+3. Make horizontal tab switching smooth and preserve tab state.
+4. Make the hamburger menu and left navigation drawer highly responsive, smooth, and reliable.
+
+After implementation, provide a concise technical report containing:
+
+- Files modified.
+- Problems identified.
+- Fixes implemented.
+- Performance optimizations made.
+- Tests executed.
+- Build results.
+- Any remaining issues that require physical-device profiling.
+
+Do not stop after producing a plan. Make the actual code changes, verify the implementation, and ensure that existing application functionality remains intact.

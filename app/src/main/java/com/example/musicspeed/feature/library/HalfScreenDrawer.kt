@@ -1,8 +1,12 @@
 package com.example.musicspeed.feature.library
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -16,11 +20,13 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.testTag
@@ -31,17 +37,83 @@ import androidx.compose.ui.unit.sp
 import com.example.musicspeed.core.ui.TrackArtworkBox
 import com.example.musicspeed.feature.DrawerSection
 import com.example.musicspeed.playback.MiniPlayerState
+import kotlin.math.abs
 
 /**
- * Left-side full-height (~half-width) navigation drawer overlay driven continuously by [progress] (0f..1f):
- * - Opens 1:1 with finger drag from the left edge and settles smoothly via spring physics
- * - Full-bleed album art (or centered music-note icon fallback) at top with vertical shade-in gradient
- * - Supports left-swipe anywhere on the drawer or outside-tap on dimmed scrim to dismiss cleanly
+ * Zero-recomposition state holder for continuous drawer edge dragging & spring settlement.
+ * Drag progress updates mutate [dragFraction] synchronously without per-frame coroutine allocations,
+ * and UI modifiers read [currentProgress] exclusively during draw / graphicsLayer phases.
+ */
+@Stable
+class DrawerMotionState(
+    initialOpen: Boolean = false
+) {
+    val animatable = Animatable(if (initialOpen) 1f else 0f)
+    var dragFraction by mutableFloatStateOf(Float.NaN)
+        private set
+    var isVisible by mutableStateOf(initialOpen)
+        private set
+    var drawerWidthPx: Float = 720f
+
+    fun currentProgress(): Float {
+        val override = dragFraction
+        return if (override.isNaN()) animatable.value else override
+    }
+
+    fun setDragAccumulated(accumX: Float) {
+        isVisible = true
+        val width = drawerWidthPx.coerceAtLeast(300f)
+        dragFraction = (accumX / width).coerceIn(0f, 1f)
+    }
+
+    fun updateDragDelta(dx: Float) {
+        isVisible = true
+        val width = drawerWidthPx.coerceAtLeast(300f)
+        val base = currentProgress()
+        dragFraction = (base + dx / width).coerceIn(0f, 1f)
+    }
+
+    suspend fun settleTo(open: Boolean, velocityX: Float = 0f) {
+        val current = currentProgress().coerceIn(0f, 1f)
+        dragFraction = Float.NaN
+        if (abs(animatable.value - current) > 0.0005f) {
+            animatable.snapTo(current)
+        }
+        val width = drawerWidthPx.coerceAtLeast(300f)
+        val normalizedVel = (velocityX / width).coerceIn(-6f, 6f)
+        if (open) {
+            isVisible = true
+            animatable.animateTo(
+                targetValue = 1f,
+                initialVelocity = normalizedVel,
+                animationSpec = spring(
+                    dampingRatio = 0.88f,
+                    stiffness = Spring.StiffnessMediumLow
+                )
+            )
+        } else {
+            animatable.animateTo(
+                targetValue = 0f,
+                initialVelocity = normalizedVel,
+                animationSpec = spring(
+                    dampingRatio = 0.90f,
+                    stiffness = Spring.StiffnessMedium
+                )
+            )
+            isVisible = false
+        }
+    }
+}
+
+/**
+ * Left-side full-height (~half-width) navigation drawer overlay driven via [progressProvider] (0f..1f).
+ * Progress is read only inside drawBehind/graphicsLayer so opening, dragging, and closing trigger
+ * zero per-frame recompositions.
  */
 @Composable
 fun HalfScreenNavigationOverlay(
     visible: Boolean = false,
-    progress: Float = if (visible) 1f else 0f,
+    progressProvider: () -> Float = { if (visible) 1f else 0f },
     selectedSection: DrawerSection,
     miniPlayer: MiniPlayerState,
     onDismiss: () -> Unit,
@@ -57,47 +129,77 @@ fun HalfScreenNavigationOverlay(
     onOpenPlayer: () -> Unit,
     @Suppress("UNUSED_PARAMETER") onTogglePlay: () -> Unit = {}
 ) {
-    val clampedProgress = progress.coerceIn(0f, 1f)
-    if (clampedProgress <= 0.002f) return
+    if (!visible && progressProvider() <= 0.002f) return
 
-    var localDragAccumX by remember { mutableFloatStateOf(0f) }
+    val scrimInteractionSource = remember { MutableInteractionSource() }
 
     Box(modifier = Modifier.fillMaxSize()) {
-        // Proportionally dimmed right-side scrim (tappable & swipeable to dismiss)
+        // Proportionally dimmed right-side scrim (tappable & swipeable to dismiss; draw-phase alpha)
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.62f * clampedProgress))
-                .pointerInput(onDragDelta, onDragEnd) {
+                .drawBehind {
+                    val p = progressProvider().coerceIn(0f, 1f)
+                    if (p > 0.001f) {
+                        drawRect(Color.Black.copy(alpha = 0.62f * p))
+                    }
+                }
+                .pointerInput(onDragDelta, onDragEnd, onDismiss) {
+                    val touchSlop = viewConfiguration.touchSlop * 0.6f
                     val velocityTracker = VelocityTracker()
-                    detectHorizontalDragGestures(
-                        onDragStart = {
-                            localDragAccumX = 0f
-                            velocityTracker.resetTracking()
-                        },
-                        onDragEnd = {
-                            val velX = velocityTracker.calculateVelocity().x
-                            if (onDragEnd != null) {
-                                onDragEnd(velX)
-                            } else if (localDragAccumX < -80f || velX < -500f) {
-                                onDismiss()
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        velocityTracker.resetTracking()
+                        velocityTracker.addPosition(down.uptimeMillis, down.position)
+                        var totalDx = 0f
+                        var totalDy = 0f
+                        var locked = false
+                        var pointerId = down.id
+
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == pointerId }
+                                ?: event.changes.firstOrNull()
+                                ?: break
+                            pointerId = change.id
+
+                            if (!change.pressed) {
+                                if (locked) {
+                                    val velX = velocityTracker.calculateVelocity().x
+                                    if (onDragEnd != null) {
+                                        onDragEnd(velX)
+                                    } else if (totalDx < -72f || velX < -340f) {
+                                        onDismiss()
+                                    }
+                                }
+                                break
                             }
-                            localDragAccumX = 0f
-                        },
-                        onDragCancel = {
-                            onDragEnd?.invoke(0f)
-                            localDragAccumX = 0f
-                        },
-                        onHorizontalDrag = { change, dragAmount ->
-                            change.consume()
-                            velocityTracker.addPosition(change.uptimeMillis, change.position)
-                            localDragAccumX += dragAmount
-                            onDragDelta?.invoke(dragAmount)
+
+                            val delta = change.positionChange()
+                            totalDx += delta.x
+                            totalDy += delta.y
+
+                            if (!locked) {
+                                if (abs(totalDx) > touchSlop || abs(totalDy) > touchSlop) {
+                                    if (abs(totalDx) > abs(totalDy) * 1.1f) {
+                                        locked = true
+                                        change.consume()
+                                        velocityTracker.addPosition(change.uptimeMillis, change.position)
+                                        onDragDelta?.invoke(totalDx)
+                                    } else {
+                                        break
+                                    }
+                                }
+                            } else {
+                                change.consume()
+                                velocityTracker.addPosition(change.uptimeMillis, change.position)
+                                onDragDelta?.invoke(delta.x)
+                            }
                         }
-                    )
+                    }
                 }
                 .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
+                    interactionSource = scrimInteractionSource,
                     indication = null,
                     onClick = onDismiss
                 )
@@ -117,37 +219,65 @@ fun HalfScreenNavigationOverlay(
                     if (sz.width > 0) onDrawerWidthMeasured?.invoke(sz.width.toFloat())
                 }
                 .graphicsLayer {
-                    translationX = -size.width * (1f - clampedProgress)
+                    val p = progressProvider().coerceIn(0f, 1f)
+                    translationX = -size.width * (1f - p)
                 }
-                .pointerInput(onDragDelta, onDragEnd) {
+                .pointerInput(onDragDelta, onDragEnd, onDismiss) {
+                    val touchSlop = viewConfiguration.touchSlop * 0.65f
                     val velocityTracker = VelocityTracker()
-                    detectHorizontalDragGestures(
-                        onDragStart = {
-                            localDragAccumX = 0f
-                            velocityTracker.resetTracking()
-                        },
-                        onDragEnd = {
-                            val velX = velocityTracker.calculateVelocity().x
-                            if (onDragEnd != null) {
-                                onDragEnd(velX)
-                            } else if (localDragAccumX < -80f || velX < -500f) {
-                                onDismiss()
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        velocityTracker.resetTracking()
+                        velocityTracker.addPosition(down.uptimeMillis, down.position)
+                        var totalDx = 0f
+                        var totalDy = 0f
+                        var locked = false
+                        var pointerId = down.id
+
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == pointerId }
+                                ?: event.changes.firstOrNull()
+                                ?: break
+                            pointerId = change.id
+
+                            if (!change.pressed) {
+                                if (locked) {
+                                    val velX = velocityTracker.calculateVelocity().x
+                                    if (onDragEnd != null) {
+                                        onDragEnd(velX)
+                                    } else if (totalDx < -72f || velX < -340f) {
+                                        onDismiss()
+                                    }
+                                }
+                                break
                             }
-                            localDragAccumX = 0f
-                        },
-                        onDragCancel = {
-                            onDragEnd?.invoke(0f)
-                            localDragAccumX = 0f
-                        },
-                        onHorizontalDrag = { change, dragAmount ->
-                            if (dragAmount < 0f || localDragAccumX < 0f || clampedProgress < 1f) {
+
+                            val delta = change.positionChange()
+                            totalDx += delta.x
+                            totalDy += delta.y
+
+                            if (!locked) {
+                                if (abs(totalDx) > touchSlop || abs(totalDy) > touchSlop) {
+                                    val canIntercept = (totalDx < 0f || progressProvider() < 0.99f) &&
+                                        abs(totalDx) > abs(totalDy) * 1.15f
+                                    if (canIntercept) {
+                                        locked = true
+                                        change.consume()
+                                        velocityTracker.addPosition(change.uptimeMillis, change.position)
+                                        onDragDelta?.invoke(totalDx)
+                                    } else {
+                                        // Allow vertical menu scrolling inside the drawer without interference
+                                        break
+                                    }
+                                }
+                            } else {
                                 change.consume()
                                 velocityTracker.addPosition(change.uptimeMillis, change.position)
-                                localDragAccumX += dragAmount
-                                onDragDelta?.invoke(dragAmount)
+                                onDragDelta?.invoke(delta.x)
                             }
                         }
-                    )
+                    }
                 }
                 .background(drawerSurface)
                 .testTag("half_screen_drawer")

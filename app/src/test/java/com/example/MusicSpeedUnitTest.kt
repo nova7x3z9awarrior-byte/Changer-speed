@@ -202,4 +202,29 @@ class MusicSpeedUnitTest {
         assertEquals("01:05.3", FormatUtils.formatTimePreciseMs(65_340L))
         assertEquals("2.0 MB", FormatUtils.formatFileSize(2L * 1024L * 1024L))
     }
+
+    @Test
+    fun `device performance profile adapts cache and thumbnail budgets across hardware tiers`() {
+        val entry = com.example.musicspeed.core.util.DevicePerformanceProfile.computeSpec(
+            isLowRamDevice = true,
+            memoryClassMb = 96,
+            cpuCores = 4
+        )
+        val mid = com.example.musicspeed.core.util.DevicePerformanceProfile.computeSpec(
+            isLowRamDevice = false,
+            memoryClassMb = 256,
+            cpuCores = 8
+        )
+        val high = com.example.musicspeed.core.util.DevicePerformanceProfile.computeSpec(
+            isLowRamDevice = false,
+            memoryClassMb = 512,
+            cpuCores = 8
+        )
+
+        assertTrue(entry.artMemoryCacheKb < mid.artMemoryCacheKb)
+        assertTrue(mid.artMemoryCacheKb <= high.artMemoryCacheKb)
+        assertTrue(entry.listThumbPx <= mid.listThumbPx)
+        assertTrue(entry.decodeLookaheadMaxMs < high.decodeLookaheadMaxMs)
+        assertTrue(entry.artDecodeParallelism >= 2)
+    }
 }

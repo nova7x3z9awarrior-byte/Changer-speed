@@ -158,7 +158,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     ) { tracks, hidden ->
         if (hidden.isEmpty()) emptyList() else tracks.filter { it.id in hidden }
     }.flowOn(Dispatchers.Default)
-        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     val favoriteTracks: StateFlow<List<TrackEntity>> = combine(
         visibleTracks,
@@ -166,14 +166,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     ) { tracks, favIds ->
         if (favIds.isEmpty()) emptyList() else tracks.filter { it.id in favIds }
     }.flowOn(Dispatchers.Default)
-        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    private val filteredVisibleTracks: StateFlow<List<TrackEntity>> = combine(
+        visibleTracks,
+        searchQuery
+    ) { tracks, query ->
+        filterByQuery(tracks, query)
+    }.flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     val sortedTracks: StateFlow<List<TrackEntity>> = combine(
-        visibleTracks,
-        searchQuery,
+        filteredVisibleTracks,
         settings.map { it.sortOrder }.distinctUntilChanged()
-    ) { tracks, query, sortOrder ->
-        val searched = filterByQuery(tracks, query)
+    ) { searched, sortOrder ->
         sortTracks(searched, sortOrder)
     }.flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
@@ -186,32 +192,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val otherAudioTracks: StateFlow<List<TrackEntity>> = sortedTracks
         .map { list -> list.filter { !it.isMusic } }
         .flowOn(Dispatchers.Default)
-        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
-    val albumGroups: StateFlow<List<MediaGroup>> = combine(visibleTracks, searchQuery) { tracks, query ->
-        val music = filterByQuery(tracks.filter { it.isMusic }, query)
-        music.groupBy { it.album }
+    val albumGroups: StateFlow<List<MediaGroup>> = filteredVisibleTracks.map { tracks ->
+        tracks.asSequence()
+            .filter { it.isMusic }
+            .groupBy { it.album }
             .entries
-            .sortedBy { it.key.lowercase() }
-            .map { MediaGroup(name = it.key, tracks = it.value.sortedBy { t -> t.title.lowercase() }) }
+            .sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.key })
+            .map { MediaGroup(name = it.key, tracks = it.value.sortedWith(TITLE_ASC_COMPARATOR)) }
     }.flowOn(Dispatchers.Default)
-        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
-    val artistGroups: StateFlow<List<MediaGroup>> = combine(visibleTracks, searchQuery) { tracks, query ->
-        val music = filterByQuery(tracks.filter { it.isMusic }, query)
-        music.groupBy { it.artist }
+    val artistGroups: StateFlow<List<MediaGroup>> = filteredVisibleTracks.map { tracks ->
+        tracks.asSequence()
+            .filter { it.isMusic }
+            .groupBy { it.artist }
             .entries
-            .sortedBy { it.key.lowercase() }
-            .map { MediaGroup(name = it.key, tracks = it.value.sortedBy { t -> t.title.lowercase() }) }
+            .sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.key })
+            .map { MediaGroup(name = it.key, tracks = it.value.sortedWith(TITLE_ASC_COMPARATOR)) }
     }.flowOn(Dispatchers.Default)
-        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
-    val folderGroups: StateFlow<List<FolderGroup>> = combine(visibleTracks, searchQuery) { tracks, query ->
-        val filtered = filterByQuery(tracks, query)
-        filtered.groupBy { it.folderPath.ifBlank { it.folderName.ifBlank { "Internal Audio" } } }
+    val folderGroups: StateFlow<List<FolderGroup>> = filteredVisibleTracks.map { tracks ->
+        tracks.groupBy { it.folderPath.ifBlank { it.folderName.ifBlank { "Internal Audio" } } }
             .entries
             .map { entry ->
-                val list = entry.value.sortedBy { t -> t.title.lowercase() }
+                val list = entry.value.sortedWith(TITLE_ASC_COMPARATOR)
                 val label = list.firstOrNull()?.folderName?.ifBlank { entry.key } ?: "Storage"
                 FolderGroup(
                     folderPath = entry.key,
@@ -219,9 +226,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     tracks = list
                 )
             }
-            .sortedBy { it.folderName.lowercase() }
+            .sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.folderName })
     }.flowOn(Dispatchers.Default)
-        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     val playlistUiModels: StateFlow<List<PlaylistUiModel>> = combine(
         repo.playlists,
@@ -237,7 +244,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             PlaylistUiModel(playlist = pl, tracks = plTracks)
         }
     }.flowOn(Dispatchers.Default)
-        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     val playingNextTrack: StateFlow<TrackEntity?> = combine(
         playerState,
@@ -265,7 +272,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         tracks.find { it.id == nextId }
     }.flowOn(Dispatchers.Default)
-        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
     private var didAutoScan = false
     private val mediaStoreObserver = MediaStoreObserver(
@@ -656,7 +663,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun addTrackToPlaylist(playlistId: Long, playlistName: String, trackId: String) {
         viewModelScope.launch {
-            val existing = playlistUiModels.value.find { it.playlist.playlistId == playlistId }
+            val models = playlistUiModels.first()
+            val existing = models.find { it.playlist.playlistId == playlistId }
             val alreadyPresent = existing?.tracks?.any { it.id == trackId } == true
             if (alreadyPresent) {
                 _statusMessage.value = "Already in \"$playlistName\""
@@ -841,25 +849,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     companion object {
+        private val TITLE_ASC_COMPARATOR = Comparator<TrackEntity> { a, b ->
+            String.CASE_INSENSITIVE_ORDER.compare(a.title, b.title)
+        }
+
+        private val TITLE_DESC_COMPARATOR = Comparator<TrackEntity> { a, b ->
+            String.CASE_INSENSITIVE_ORDER.compare(b.title, a.title)
+        }
+
         fun snapPitchToTenth(semitones: Float): Float {
             val snapped = round(semitones.coerceIn(-24f, 24f) * 10f) / 10f
             return if (abs(snapped) < 0.001f) 0f else snapped
         }
 
         fun filterByQuery(tracks: List<TrackEntity>, query: String): List<TrackEntity> {
-            val q = query.trim().lowercase()
+            val q = query.trim()
             if (q.isEmpty()) return tracks
             return tracks.filter {
-                it.title.lowercase().contains(q) ||
-                    it.artist.lowercase().contains(q) ||
-                    it.album.lowercase().contains(q) ||
-                    it.folderName.lowercase().contains(q)
+                it.title.contains(q, ignoreCase = true) ||
+                    it.artist.contains(q, ignoreCase = true) ||
+                    it.album.contains(q, ignoreCase = true) ||
+                    it.folderName.contains(q, ignoreCase = true)
             }
         }
 
         fun sortTracks(tracks: List<TrackEntity>, order: SortOrder): List<TrackEntity> = when (order) {
-            SortOrder.TITLE_ASC -> tracks.sortedBy { it.title.lowercase() }
-            SortOrder.TITLE_DESC -> tracks.sortedByDescending { it.title.lowercase() }
+            SortOrder.TITLE_ASC -> tracks.sortedWith(TITLE_ASC_COMPARATOR)
+            SortOrder.TITLE_DESC -> tracks.sortedWith(TITLE_DESC_COMPARATOR)
             SortOrder.MODIFIED_NEWEST -> tracks.sortedByDescending { it.lastModifiedMs }
             SortOrder.MODIFIED_OLDEST -> tracks.sortedBy { it.lastModifiedMs }
         }
