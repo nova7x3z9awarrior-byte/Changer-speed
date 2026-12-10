@@ -175,7 +175,7 @@ fun HalfScreenNavigationOverlay(
                                     val velX = velocityTracker.calculateVelocity().x
                                     if (onDragEnd != null) {
                                         onDragEnd(velX)
-                                    } else if (totalDx < -72f || velX < -340f) {
+                                    } else if (totalDx < -64f || velX < -220f) {
                                         onDismiss()
                                     }
                                 }
@@ -254,7 +254,7 @@ fun HalfScreenNavigationOverlay(
                                     val velX = velocityTracker.calculateVelocity().x
                                     if (onDragEnd != null) {
                                         onDragEnd(velX)
-                                    } else if (totalDx < -72f || velX < -340f) {
+                                    } else if (totalDx < -64f || velX < -220f) {
                                         onDismiss()
                                     }
                                 }
@@ -311,6 +311,7 @@ fun HalfScreenNavigationOverlay(
                         uriString = track?.uriString,
                         albumId = track?.albumId ?: 0L,
                         lastModifiedMs = track?.lastModifiedMs ?: 0L,
+                        albumName = track?.album ?: "",
                         cornerRadius = 0.dp,
                         isActive = track != null,
                         fallbackIcon = Icons.Rounded.MusicNote,

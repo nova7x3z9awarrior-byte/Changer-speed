@@ -1,6 +1,7 @@
 package com.example
 
 import android.media.AudioFormat
+import com.example.musicspeed.core.ui.AlbumArtCache
 import com.example.musicspeed.core.util.FormatUtils
 import com.example.musicspeed.data.local.entity.TrackEntity
 import com.example.musicspeed.domain.model.AppThemeMode
@@ -16,11 +17,8 @@ import com.example.musicspeed.playback.AudioDecoder
 import com.example.musicspeed.playback.SincStereoResampler
 import org.junit.Assert.*
 import org.junit.Test
-import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import kotlin.math.abs
-import kotlin.math.sin
 
 class MusicSpeedUnitTest {
 
@@ -105,40 +103,19 @@ class MusicSpeedUnitTest {
     }
 
     @Test
-    fun `waveform peak extraction preserves dynamic peaks and v2 disk cache rejects stale v1 format`() {
-        val frames = 8820
-        val pcm = FloatArray(frames * 2)
-        for (i in 0 until frames) {
-            // Dynamic envelope: quiet intro, loud middle, medium outro (must NOT appear flat!)
-            val env = when {
-                i < frames / 3 -> 0.15f
-                i < (frames * 2) / 3 -> 0.90f
-                else -> 0.45f
-            }
-            val s = (env * sin(2.0 * Math.PI * 440.0 * i / 44100.0)).toFloat()
-            pcm[i * 2] = s
-            pcm[i * 2 + 1] = s
-        }
-        val peaks = AudioDecoder.computeWaveformPeaks(pcm, frames, 96)
-        assertEquals(96, peaks.size)
-        assertTrue(peaks.all { it in 0.05f..1f })
-        val minP = peaks.minOrNull()!!
-        val maxP = peaks.maxOrNull()!!
-        assertTrue("Waveform must show real dynamic range (min=$minP, max=$maxP)", maxP - minP > 0.35f)
+    fun `album art cache keys isolate tracks per URI and reject unknown folder albums`() {
+        val keyA = AlbumArtCache.cacheKey("content://media/external/audio/media/101", 168, 1_700_000L)
+        val keyB = AlbumArtCache.cacheKey("content://media/external/audio/media/102", 168, 1_700_000L)
+        val keyAModified = AlbumArtCache.cacheKey("content://media/external/audio/media/101", 168, 1_800_000L)
+        assertNotEquals("Different tracks sharing a folder must never share a cache key", keyA, keyB)
+        assertNotEquals("Modified file timestamp must invalidate thumbnail cache key", keyA, keyAModified)
+        assertTrue(keyA.startsWith("trk_"))
 
-        val tempFile = File.createTempFile("peaks_v2_", ".peaks")
-        try {
-            AudioDecoder.savePeaksToFile(tempFile, peaks)
-            val loaded = AudioDecoder.loadPeaksFromFile(tempFile)
-            assertNotNull(loaded)
-            assertArrayEquals(peaks, loaded!!, 0.0001f)
-
-            // Verify legacy v1 cache format (plain 4-byte count without WAV2 magic) returns null so old flat caches recompute
-            tempFile.writeBytes(byteArrayOf(0, 0, 0, 96) + ByteArray(96 * 4))
-            assertNull(AudioDecoder.loadPeaksFromFile(tempFile))
-        } finally {
-            tempFile.delete()
-        }
+        assertFalse(AlbumArtCache.isNamedAlbum(""))
+        assertFalse(AlbumArtCache.isNamedAlbum("<unknown album>"))
+        assertFalse(AlbumArtCache.isNamedAlbum("<unknown>"))
+        assertFalse(AlbumArtCache.isNamedAlbum("Unknown"))
+        assertTrue(AlbumArtCache.isNamedAlbum("Night Drives"))
     }
 
     @Test
@@ -198,9 +175,27 @@ class MusicSpeedUnitTest {
     @Test
     fun `format utils formats timecodes and file sizes`() {
         assertEquals("00:00", FormatUtils.formatTimeMs(0L))
+        assertEquals("00:00", FormatUtils.formatTimeMs(-500L))
         assertEquals("01:05", FormatUtils.formatTimeMs(65_000L))
+        assertEquals("1:02:09", FormatUtils.formatTimeMs(3_729_000L))
+        assertEquals("00:00.0", FormatUtils.formatTimePreciseMs(0L))
         assertEquals("01:05.3", FormatUtils.formatTimePreciseMs(65_340L))
         assertEquals("2.0 MB", FormatUtils.formatFileSize(2L * 1024L * 1024L))
+    }
+
+    @Test
+    fun `audio decoder hysteresis pacing computes adaptive sleep windows and controller signals wake`() {
+        assertEquals(100L, AudioDecoder.computeBufferSleepMs(bufferedAheadMs = 4500.0, lowWaterMs = 4500.0, tempoRatio = 1.0))
+        assertEquals(500L, AudioDecoder.computeBufferSleepMs(bufferedAheadMs = 14000.0, lowWaterMs = 6300.0, tempoRatio = 1.0))
+        assertEquals(300L, AudioDecoder.computeBufferSleepMs(bufferedAheadMs = 6600.0, lowWaterMs = 6000.0, tempoRatio = 2.0))
+        assertEquals(100L, AudioDecoder.computeBufferSleepMs(bufferedAheadMs = 6500.0, lowWaterMs = 6300.0, tempoRatio = 4.0))
+
+        val controller = com.example.musicspeed.playback.StreamingDecodeController()
+        assertEquals(-1L, controller.pollSeekMs())
+        controller.signalWake()
+        controller.requestSeek(12_500L)
+        assertEquals(12_500L, controller.pollSeekMs())
+        assertEquals(-1L, controller.pollSeekMs())
     }
 
     @Test

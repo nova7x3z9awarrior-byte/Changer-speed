@@ -22,14 +22,32 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.vector.VectorPainter
+import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.musicspeed.core.ui.PlaylistCollageArtwork
 import com.example.musicspeed.core.ui.TrackArtworkBox
+import com.example.musicspeed.core.ui.TrackRowArtworkLeaf
+import com.example.musicspeed.core.ui.ViewportArtworkEffect
+import com.example.musicspeed.core.util.DevicePerformanceProfile
 import com.example.musicspeed.core.util.FormatUtils
 import com.example.musicspeed.data.local.entity.PlaylistEntity
 import com.example.musicspeed.data.local.entity.TrackEntity
@@ -41,6 +59,102 @@ import com.example.ui.theme.ChakraPetchFontFamily
 import com.example.ui.theme.LocalStudioThemeExtras
 import java.util.Locale
 import kotlin.math.abs
+
+private val RowShape10 = RoundedCornerShape(10.dp)
+private val RowShape12 = RoundedCornerShape(12.dp)
+private val RowShape14 = RoundedCornerShape(14.dp)
+
+@Immutable
+class TrackRowStyleCache(
+    val targetThumbPx: Int,
+    val iconTileBg: Color,
+    val accentTintActive: Color,
+    val dividerColor: Color,
+    val dividerStrokePx: Float,
+    val primaryColor: Color,
+    val onBackgroundColor: Color,
+    val onSurfaceVariantColor: Color,
+    val iconMutedTint: Color,
+    val titleActiveStyle: TextStyle,
+    val titleInactiveStyle: TextStyle,
+    val subtitleStyle: TextStyle,
+    val musicPainter: VectorPainter,
+    val albumPainter: VectorPainter,
+    val personPainter: VectorPainter,
+    val favoritePainter: VectorPainter,
+    val moreVertPainter: VectorPainter,
+    val favColorFilter: ColorFilter,
+    val moreColorFilter: ColorFilter
+)
+
+@Composable
+fun rememberTrackRowStyleCache(): TrackRowStyleCache {
+    val context = LocalContext.current
+    val density = LocalDensity.current
+    val extras = LocalStudioThemeExtras.current
+    val colorScheme = MaterialTheme.colorScheme
+    val typography = MaterialTheme.typography
+
+    val targetThumbPx = remember(context) { DevicePerformanceProfile.resolve(context).listThumbPx }
+    val dividerStrokePx = with(density) { 0.7.dp.toPx() }
+    val musicPainter = rememberVectorPainter(Icons.Rounded.MusicNote)
+    val albumPainter = rememberVectorPainter(Icons.Rounded.Album)
+    val personPainter = rememberVectorPainter(Icons.Rounded.Person)
+    val favoritePainter = rememberVectorPainter(Icons.Rounded.Favorite)
+    val moreVertPainter = rememberVectorPainter(Icons.Rounded.MoreVert)
+
+    return remember(
+        targetThumbPx,
+        dividerStrokePx,
+        extras.iconTileBg,
+        extras.accentTint,
+        extras.fontSizeScale,
+        colorScheme.outline,
+        colorScheme.primary,
+        colorScheme.onBackground,
+        colorScheme.onSurfaceVariant,
+        typography.titleMedium,
+        typography.bodySmall,
+        musicPainter,
+        albumPainter,
+        personPainter,
+        favoritePainter,
+        moreVertPainter
+    ) {
+        val activeTint = extras.accentTint.copy(alpha = 0.42f)
+        val divider = colorScheme.outline.copy(alpha = 0.55f)
+        val mutedTint = colorScheme.onSurfaceVariant.copy(alpha = 0.85f)
+        TrackRowStyleCache(
+            targetThumbPx = targetThumbPx,
+            iconTileBg = extras.iconTileBg,
+            accentTintActive = activeTint,
+            dividerColor = divider,
+            dividerStrokePx = dividerStrokePx,
+            primaryColor = colorScheme.primary,
+            onBackgroundColor = colorScheme.onBackground,
+            onSurfaceVariantColor = colorScheme.onSurfaceVariant,
+            iconMutedTint = mutedTint,
+            titleActiveStyle = typography.titleMedium.copy(
+                fontSize = (14.5f * extras.fontSizeScale).sp,
+                fontWeight = FontWeight.SemiBold
+            ),
+            titleInactiveStyle = typography.titleMedium.copy(
+                fontSize = (14.5f * extras.fontSizeScale).sp,
+                fontWeight = FontWeight.Medium
+            ),
+            subtitleStyle = typography.bodySmall.copy(
+                fontSize = (12.5f * extras.fontSizeScale).sp
+            ),
+            musicPainter = musicPainter,
+            albumPainter = albumPainter,
+            personPainter = personPainter,
+            favoritePainter = favoritePainter,
+            moreVertPainter = moreVertPainter,
+            favColorFilter = ColorFilter.tint(colorScheme.primary),
+            moreColorFilter = ColorFilter.tint(colorScheme.onSurfaceVariant)
+        )
+    }
+}
 
 @Composable
 fun TrackListBody(
@@ -100,6 +214,21 @@ fun TrackListBody(
         return
     }
 
+    val styleCache = rememberTrackRowStyleCache()
+    val artRevisionMap = remember(listState) { mutableStateMapOf<String, Int>() }
+    val artRevisionProvider = remember(artRevisionMap) { { key: String -> artRevisionMap[key] ?: 0 } }
+
+    ViewportArtworkEffect(
+        listState = listState,
+        items = tracks,
+        targetPx = styleCache.targetThumbPx,
+        artRevisionMap = artRevisionMap,
+        uriProvider = { it.uriString },
+        albumIdProvider = { it.albumId },
+        lastModifiedProvider = { it.lastModifiedMs },
+        albumNameProvider = { it.album }
+    )
+
     Box(modifier = Modifier.fillMaxSize()) {
         LazyColumn(
             state = listState,
@@ -125,11 +254,9 @@ fun TrackListBody(
                     onDeleteTrack = onDeleteTrack,
                     onPlayNext = onPlayNext,
                     onAddToQueue = onAddToQueue,
-                    onRemoveFromPlaylist = onRemoveFromPlaylist
-                )
-                HorizontalDivider(
-                    color = MaterialTheme.colorScheme.outline.copy(alpha = 0.6f),
-                    thickness = 0.7.dp
+                    onRemoveFromPlaylist = onRemoveFromPlaylist,
+                    styleCache = styleCache,
+                    artRevisionProvider = artRevisionProvider
                 )
             }
         }
@@ -154,34 +281,52 @@ fun TrackRowItem(
     onDeleteTrack: (TrackEntity) -> Unit,
     onPlayNext: (TrackEntity) -> Unit,
     onAddToQueue: (TrackEntity) -> Unit,
-    onRemoveFromPlaylist: ((TrackEntity) -> Unit)? = null
+    onRemoveFromPlaylist: ((TrackEntity) -> Unit)? = null,
+    styleCache: TrackRowStyleCache = rememberTrackRowStyleCache(),
+    artRevisionProvider: ((String) -> Int)? = null
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
-    val extras = LocalStudioThemeExtras.current
-    val artistLabel = track.artist.ifBlank { "<unknown artist>" }
-    val subText = if (track.durationMs > 0L) {
-        "$artistLabel • ${FormatUtils.formatTimeMs(track.durationMs)}"
-    } else {
-        artistLabel
+    val subText = remember(track.id, track.artist, track.durationMs) {
+        val artistLabel = track.artist.ifBlank { "<unknown artist>" }
+        if (track.durationMs > 0L) {
+            "$artistLabel • ${FormatUtils.formatTimeMs(track.durationMs)}"
+        } else {
+            artistLabel
+        }
     }
+    val rowClickAction = remember(track, onClick) { { onClick(track) } }
+    val openMenuAction = remember { { menuExpanded = true } }
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .defaultMinSize(minHeight = 68.dp)
-            .background(if (isActive) extras.accentTint.copy(alpha = 0.42f) else MaterialTheme.colorScheme.background)
-            .clickable { onClick(track) }
-            .padding(start = 16.dp, end = 6.dp, top = 10.dp, bottom = 10.dp)
+            .then(if (isActive) Modifier.background(styleCache.accentTintActive) else Modifier)
+            .drawBehind {
+                val y = size.height - styleCache.dividerStrokePx * 0.5f
+                drawLine(
+                    color = styleCache.dividerColor,
+                    start = Offset(0f, y),
+                    end = Offset(size.width, y),
+                    strokeWidth = styleCache.dividerStrokePx
+                )
+            }
+            .clickable(onClick = rowClickAction)
+            .padding(start = 16.dp, end = 24.dp, top = 10.dp, bottom = 10.dp)
             .testTag("track_row_${track.id}"),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        TrackArtworkBox(
+        TrackRowArtworkLeaf(
             uriString = track.uriString,
             albumId = track.albumId,
             lastModifiedMs = track.lastModifiedMs,
+            targetPx = styleCache.targetThumbPx,
             size = 44.dp,
             cornerRadius = 10.dp,
-            isActive = isActive
+            tileBgColor = styleCache.iconTileBg,
+            iconTintColor = if (isActive) styleCache.primaryColor else styleCache.iconMutedTint,
+            fallbackPainter = styleCache.musicPainter,
+            artRevisionProvider = artRevisionProvider
         )
 
         Column(
@@ -192,49 +337,58 @@ fun TrackRowItem(
         ) {
             Text(
                 text = track.title,
-                style = MaterialTheme.typography.titleMedium.copy(
-                    fontSize = (14.5f * extras.fontSizeScale).sp,
-                    fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Medium
-                ),
-                color = if (isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onBackground,
+                style = if (isActive) styleCache.titleActiveStyle else styleCache.titleInactiveStyle,
+                color = if (isActive) styleCache.primaryColor else styleCache.onBackgroundColor,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
             Text(
                 text = subText,
-                style = MaterialTheme.typography.bodySmall.copy(
-                    fontSize = (12.5f * extras.fontSizeScale).sp
-                ),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = styleCache.subtitleStyle,
+                color = styleCache.onSurfaceVariantColor,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
         }
 
         if (isFavorite) {
-            Icon(
-                imageVector = Icons.Rounded.Favorite,
-                contentDescription = "Favorited",
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(16.dp)
+            Spacer(
+                modifier = Modifier
+                    .size(16.dp)
+                    .semantics { contentDescription = "Favorited" }
+                    .drawBehind {
+                        with(styleCache.favoritePainter) {
+                            draw(size = size, colorFilter = styleCache.favColorFilter)
+                        }
+                    }
             )
         }
 
         Box {
-            IconButton(
-                onClick = { menuExpanded = true },
-                modifier = Modifier.size(48.dp).testTag("track_menu_${track.id}")
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.MoreVert,
-                    contentDescription = "Track options",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            DropdownMenu(
-                expanded = menuExpanded,
-                onDismissRequest = { menuExpanded = false }
-            ) {
+            Spacer(
+                modifier = Modifier
+                    .size(48.dp)
+                    .semantics {
+                        role = Role.Button
+                        contentDescription = "Track options"
+                    }
+                    .clickable(onClick = openMenuAction)
+                    .drawBehind {
+                        val iconPx = 24.dp.toPx()
+                        val offset = (size.width - iconPx) * 0.5f
+                        translate(left = offset, top = (size.height - iconPx) * 0.5f) {
+                            with(styleCache.moreVertPainter) {
+                                draw(size = Size(iconPx, iconPx), colorFilter = styleCache.moreColorFilter)
+                            }
+                        }
+                    }
+                    .testTag("track_menu_${track.id}")
+            )
+            if (menuExpanded) {
+                DropdownMenu(
+                    expanded = true,
+                    onDismissRequest = { menuExpanded = false }
+                ) {
                 DropdownMenuItem(
                     text = { Text("Add to Playlist") },
                     leadingIcon = { Icon(Icons.AutoMirrored.Rounded.PlaylistAdd, contentDescription = null) },
@@ -316,14 +470,15 @@ fun TrackRowItem(
                         onPlayNext(track)
                     }
                 )
-                DropdownMenuItem(
-                    text = { Text("Add to queue") },
-                    leadingIcon = { Icon(Icons.AutoMirrored.Rounded.QueueMusic, contentDescription = null) },
-                    onClick = {
-                        menuExpanded = false
-                        onAddToQueue(track)
-                    }
-                )
+                    DropdownMenuItem(
+                        text = { Text("Add to queue") },
+                        leadingIcon = { Icon(Icons.AutoMirrored.Rounded.QueueMusic, contentDescription = null) },
+                        onClick = {
+                            menuExpanded = false
+                            onAddToQueue(track)
+                        }
+                    )
+                }
             }
         }
     }
@@ -435,7 +590,7 @@ fun PlaylistsTabBody(
                     .fillMaxWidth()
                     .defaultMinSize(minHeight = 68.dp)
                     .clickable { onOpenPlaylist(model) }
-                    .padding(start = 16.dp, end = 6.dp, top = 10.dp, bottom = 10.dp)
+                    .padding(start = 16.dp, end = 24.dp, top = 10.dp, bottom = 10.dp)
                     .testTag("playlist_row_${model.playlist.playlistId}"),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -458,31 +613,33 @@ fun PlaylistsTabBody(
                     IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(48.dp)) {
                         Icon(Icons.Rounded.MoreVert, contentDescription = "Playlist options")
                     }
-                    DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                        DropdownMenuItem(
-                            text = { Text("Open") },
-                            leadingIcon = { Icon(Icons.AutoMirrored.Rounded.PlaylistPlay, contentDescription = null) },
-                            onClick = {
-                                menuOpen = false
-                                onOpenPlaylist(model)
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Rename") },
-                            leadingIcon = { Icon(Icons.Rounded.Edit, contentDescription = null) },
-                            onClick = {
-                                menuOpen = false
-                                onRenamePlaylist(model.playlist)
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
-                            leadingIcon = { Icon(Icons.Rounded.DeleteOutline, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
-                            onClick = {
-                                menuOpen = false
-                                onDeletePlaylist(model.playlist)
-                            }
-                        )
+                    if (menuOpen) {
+                        DropdownMenu(expanded = true, onDismissRequest = { menuOpen = false }) {
+                            DropdownMenuItem(
+                                text = { Text("Open") },
+                                leadingIcon = { Icon(Icons.AutoMirrored.Rounded.PlaylistPlay, contentDescription = null) },
+                                onClick = {
+                                    menuOpen = false
+                                    onOpenPlaylist(model)
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Rename") },
+                                leadingIcon = { Icon(Icons.Rounded.Edit, contentDescription = null) },
+                                onClick = {
+                                    menuOpen = false
+                                    onRenamePlaylist(model.playlist)
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
+                                leadingIcon = { Icon(Icons.Rounded.DeleteOutline, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
+                                onClick = {
+                                    menuOpen = false
+                                    onDeletePlaylist(model.playlist)
+                                }
+                            )
+                        }
                     }
                 }
             }
@@ -531,32 +688,43 @@ fun FolderListBody(
                 }
             }
         } else {
+            val styleCache = rememberTrackRowStyleCache()
+            val extras = LocalStudioThemeExtras.current
             Box(modifier = Modifier.fillMaxSize()) {
-                val extras = LocalStudioThemeExtras.current
                 LazyColumn(
                     state = listState,
                     modifier = Modifier.fillMaxSize().testTag("folders_list")
                 ) {
                     items(folders, key = { it.folderPath }, contentType = { "folder" }) { folder ->
+                        val onSelect = remember(folder, onSelectFolder) { { onSelectFolder(folder) } }
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .defaultMinSize(minHeight = 68.dp)
-                                .clickable { onSelectFolder(folder) }
-                                .padding(horizontal = 16.dp, vertical = 10.dp),
+                                .drawBehind {
+                                    val y = size.height - styleCache.dividerStrokePx * 0.5f
+                                    drawLine(
+                                        color = styleCache.dividerColor,
+                                        start = Offset(0f, y),
+                                        end = Offset(size.width, y),
+                                        strokeWidth = styleCache.dividerStrokePx
+                                    )
+                                }
+                                .clickable(onClick = onSelect)
+                                .padding(start = 16.dp, end = 24.dp, top = 10.dp, bottom = 10.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Box(
                                 contentAlignment = Alignment.Center,
                                 modifier = Modifier
                                     .size(44.dp)
-                                    .clip(RoundedCornerShape(10.dp))
+                                    .clip(RowShape10)
                                     .background(extras.iconTileBg)
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.Folder,
                                     contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
+                                    tint = styleCache.primaryColor,
                                     modifier = Modifier.size(22.dp)
                                 )
                             }
@@ -566,21 +734,20 @@ fun FolderListBody(
                             ) {
                                 Text(
                                     text = folder.folderName,
-                                    style = MaterialTheme.typography.titleMedium.copy(fontSize = (14.5f * extras.fontSizeScale).sp),
-                                    color = MaterialTheme.colorScheme.onBackground,
+                                    style = styleCache.titleInactiveStyle,
+                                    color = styleCache.onBackgroundColor,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
                                     text = "${folder.tracks.size} song(s) • ${folder.folderPath}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    style = styleCache.subtitleStyle,
+                                    color = styleCache.onSurfaceVariantColor,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.7f), thickness = 0.7.dp)
                     }
                 }
                 LazyListFastScrollbar(
@@ -602,7 +769,6 @@ fun GroupListBody(
     onImport: () -> Unit,
     listState: LazyListState = rememberLazyListState()
 ) {
-    val extras = LocalStudioThemeExtras.current
     if (groups.isEmpty()) {
         Column(
             modifier = Modifier.fillMaxSize().padding(32.dp),
@@ -619,25 +785,55 @@ fun GroupListBody(
         return
     }
 
+    val styleCache = rememberTrackRowStyleCache()
+    val artRevisionMap = remember(listState) { mutableStateMapOf<String, Int>() }
+    val artRevisionProvider = remember(artRevisionMap) { { key: String -> artRevisionMap[key] ?: 0 } }
+    val groupPainter = if (isAlbum) styleCache.albumPainter else styleCache.personPainter
+
+    ViewportArtworkEffect(
+        listState = listState,
+        items = groups,
+        targetPx = styleCache.targetThumbPx,
+        artRevisionMap = artRevisionMap,
+        uriProvider = { it.tracks.firstOrNull()?.uriString },
+        albumIdProvider = { it.tracks.firstOrNull()?.albumId ?: 0L },
+        lastModifiedProvider = { it.tracks.firstOrNull()?.lastModifiedMs ?: 0L },
+        albumNameProvider = { it.tracks.firstOrNull()?.album ?: "" }
+    )
+
     Box(modifier = Modifier.fillMaxSize()) {
         LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
             items(groups, key = { it.name }, contentType = { "group" }) { group ->
                 val rep = group.tracks.firstOrNull()
+                val onSelect = remember(group, onSelectGroup) { { onSelectGroup(group) } }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .defaultMinSize(minHeight = 68.dp)
-                        .clickable { onSelectGroup(group) }
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                        .drawBehind {
+                            val y = size.height - styleCache.dividerStrokePx * 0.5f
+                            drawLine(
+                                color = styleCache.dividerColor,
+                                start = Offset(0f, y),
+                                end = Offset(size.width, y),
+                                strokeWidth = styleCache.dividerStrokePx
+                            )
+                        }
+                        .clickable(onClick = onSelect)
+                        .padding(start = 16.dp, end = 24.dp, top = 10.dp, bottom = 10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    TrackArtworkBox(
+                    TrackRowArtworkLeaf(
                         uriString = rep?.uriString,
                         albumId = rep?.albumId ?: 0L,
                         lastModifiedMs = rep?.lastModifiedMs ?: 0L,
+                        targetPx = styleCache.targetThumbPx,
                         size = 44.dp,
                         cornerRadius = 10.dp,
-                        fallbackIcon = if (isAlbum) Icons.Rounded.Album else Icons.Rounded.Person
+                        tileBgColor = styleCache.iconTileBg,
+                        iconTintColor = styleCache.iconMutedTint,
+                        fallbackPainter = groupPainter,
+                        artRevisionProvider = artRevisionProvider
                     )
                     Column(
                         modifier = Modifier.weight(1f).padding(start = 14.dp),
@@ -645,22 +841,18 @@ fun GroupListBody(
                     ) {
                         Text(
                             text = group.name,
-                            style = MaterialTheme.typography.titleMedium.copy(
-                                fontSize = (14.5f * extras.fontSizeScale).sp,
-                                fontWeight = FontWeight.Medium
-                            ),
-                            color = MaterialTheme.colorScheme.onBackground,
+                            style = styleCache.titleInactiveStyle,
+                            color = styleCache.onBackgroundColor,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
                             text = "${group.tracks.size} song(s)",
-                            style = MaterialTheme.typography.bodySmall.copy(fontSize = (12.5f * extras.fontSizeScale).sp),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            style = styleCache.subtitleStyle,
+                            color = styleCache.onSurfaceVariantColor
                         )
                     }
                 }
-                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.7f), thickness = 0.7.dp)
             }
         }
         LazyListFastScrollbar(
@@ -714,6 +906,21 @@ fun DrillDownTrackList(
                 Text("No songs here yet.", color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         } else {
+            val styleCache = rememberTrackRowStyleCache()
+            val artRevisionMap = remember(listState) { mutableStateMapOf<String, Int>() }
+            val artRevisionProvider = remember(artRevisionMap) { { key: String -> artRevisionMap[key] ?: 0 } }
+
+            ViewportArtworkEffect(
+                listState = listState,
+                items = tracks,
+                targetPx = styleCache.targetThumbPx,
+                artRevisionMap = artRevisionMap,
+                uriProvider = { it.uriString },
+                albumIdProvider = { it.albumId },
+                lastModifiedProvider = { it.lastModifiedMs },
+                albumNameProvider = { it.album }
+            )
+
             Box(modifier = Modifier.fillMaxSize()) {
                 LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
                     items(tracks, key = { it.id }, contentType = { "track" }) { track ->
@@ -730,9 +937,10 @@ fun DrillDownTrackList(
                             onDeleteTrack = onDeleteTrack,
                             onPlayNext = onPlayNext,
                             onAddToQueue = onAddToQueue,
-                            onRemoveFromPlaylist = onRemoveFromPlaylist
+                            onRemoveFromPlaylist = onRemoveFromPlaylist,
+                            styleCache = styleCache,
+                            artRevisionProvider = artRevisionProvider
                         )
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.6f), thickness = 0.7.dp)
                     }
                 }
                 LazyListFastScrollbar(
@@ -751,7 +959,7 @@ fun MiniPlayerStrip(
     onTogglePlay: () -> Unit,
     onDragOpenDelta: ((Float) -> Unit)? = null,
     onDragOpenEnd: ((shouldOpen: Boolean, velocityY: Float) -> Unit)? = null,
-    positionMs: Long = 0L,
+    positionMsProvider: () -> Long = { 0L },
     durationMs: Long = state.currentTrack?.durationMs ?: 0L,
     tempoPercent: Float = 100f,
     pitchSemitones: Float = 0f
@@ -761,9 +969,9 @@ fun MiniPlayerStrip(
     var totalDragY by remember { mutableFloatStateOf(0f) }
 
     val safeDuration = durationMs.coerceAtLeast(track.durationMs).coerceAtLeast(1L)
-    val progressFraction = (positionMs.toFloat() / safeDuration.toFloat()).coerceIn(0f, 1f)
     val normalizedPitch = if (abs(pitchSemitones) < 0.005f) 0f else pitchSemitones
     val dspBadge = "${tempoPercent.toInt()}% • ${String.format(Locale.US, "%+.2f", normalizedPitch)}"
+    val primaryColor = MaterialTheme.colorScheme.primary
 
     Surface(
         color = extras.barBg,
@@ -804,20 +1012,22 @@ fun MiniPlayerStrip(
             .testTag("mini_player_bar")
     ) {
         Column(modifier = Modifier.navigationBarsPadding()) {
-            // Top slim progress line along mini-player border
+            // Top slim progress line drawn purely in drawBehind (zero relayout/recomposition at 13Hz)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(2.5.dp)
                     .background(extras.trackBg)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxHeight()
-                        .fillMaxWidth(progressFraction)
-                        .background(MaterialTheme.colorScheme.primary)
-                )
-            }
+                    .drawBehind {
+                        val frac = (positionMsProvider().toFloat() / safeDuration.toFloat()).coerceIn(0f, 1f)
+                        if (frac > 0f) {
+                            drawRect(
+                                color = primaryColor,
+                                size = Size(size.width * frac, size.height)
+                            )
+                        }
+                    }
+            )
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -829,6 +1039,7 @@ fun MiniPlayerStrip(
                     uriString = track.uriString,
                     albumId = track.albumId,
                     lastModifiedMs = track.lastModifiedMs,
+                    albumName = track.album,
                     size = 40.dp,
                     cornerRadius = 12.dp,
                     isActive = true
@@ -881,7 +1092,7 @@ fun MiniPlayerStrip(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
                         .size(48.dp)
-                        .clip(RoundedCornerShape(14.dp))
+                        .clip(RowShape14)
                         .clickable(enabled = !state.isLoadingTrack, onClick = onTogglePlay)
                         .testTag("mini_player_play_pause")
                 ) {
@@ -889,7 +1100,7 @@ fun MiniPlayerStrip(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
                             .size(40.dp)
-                            .clip(RoundedCornerShape(12.dp))
+                            .clip(RowShape12)
                             .background(MaterialTheme.colorScheme.primary)
                     ) {
                         if (state.isLoadingTrack) {

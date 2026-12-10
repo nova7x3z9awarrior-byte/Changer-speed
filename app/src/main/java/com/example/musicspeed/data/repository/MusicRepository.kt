@@ -135,11 +135,6 @@ class MusicRepository(
                 }
 
                 val dataPath = if (dataCol >= 0) cursor.getString(dataCol)?.trim().orEmpty() else ""
-                if (dataPath.isNotEmpty()) {
-                    val fileObj = File(dataPath)
-                    if (fileObj.exists() && fileObj.length() <= 0L) continue
-                }
-
                 val relPath = if (relCol >= 0) cursor.getString(relCol)?.trim().orEmpty() else ""
                 val resolvedFolder = deriveFolderInfo(relPath, dataPath)
 
@@ -219,7 +214,7 @@ class MusicRepository(
             } else {
                 MediaStore.getVersion(context)
             }
-            val dbCount = trackDao.getAllTracksSnapshot().size
+            val dbCount = trackDao.getTrackCount()
             if (dbCount == 0) return@withContext null
             "$msVersion:$dbCount"
         }.getOrNull()

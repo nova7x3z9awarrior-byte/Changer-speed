@@ -275,7 +275,8 @@ class MusicPlaybackService : Service() {
                     val art = AlbumArtCache.loadRawBitmapForNotification(
                         this@MusicPlaybackService,
                         track.uriString,
-                        track.albumId
+                        track.albumId,
+                        track.album
                     )
                     if (lastArtTrackId == track.id && art != null) {
                         lastArtBitmap = art

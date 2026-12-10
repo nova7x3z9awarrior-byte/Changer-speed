@@ -24,7 +24,6 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import java.io.File
 import java.util.concurrent.atomic.AtomicLong
 
 @Immutable
@@ -46,40 +45,8 @@ data class PlayerUiState(
     val playbackMode: PlaybackMode = PlaybackMode.PLAY_TO_END,
     val stopAtOption: StopPlayingAtOption = StopPlayingAtOption.AFTER_CURRENT_TRACK,
     val stopAtRemainingMs: Long? = null,
-    val dspState: AudioProcessingState = AudioProcessingState(),
-    val waveformPeaks: FloatArray = FloatArray(0)
-) {
-    override fun equals(other: Any?): Boolean {
-        if (this === other) return true
-        if (other !is PlayerUiState) return false
-        return currentTrack == other.currentTrack &&
-            isLoadingTrack == other.isLoadingTrack &&
-            loadError == other.loadError &&
-            isPlaying == other.isPlaying &&
-            durationMs == other.durationMs &&
-            shuffleEnabled == other.shuffleEnabled &&
-            playbackMode == other.playbackMode &&
-            stopAtOption == other.stopAtOption &&
-            stopAtRemainingMs == other.stopAtRemainingMs &&
-            dspState == other.dspState &&
-            waveformPeaks.contentEquals(other.waveformPeaks)
-    }
-
-    override fun hashCode(): Int {
-        var result = currentTrack?.hashCode() ?: 0
-        result = 31 * result + isLoadingTrack.hashCode()
-        result = 31 * result + (loadError?.hashCode() ?: 0)
-        result = 31 * result + isPlaying.hashCode()
-        result = 31 * result + durationMs.hashCode()
-        result = 31 * result + shuffleEnabled.hashCode()
-        result = 31 * result + playbackMode.hashCode()
-        result = 31 * result + stopAtOption.hashCode()
-        result = 31 * result + (stopAtRemainingMs?.hashCode() ?: 0)
-        result = 31 * result + dspState.hashCode()
-        result = 31 * result + waveformPeaks.contentHashCode()
-        return result
-    }
-}
+    val dspState: AudioProcessingState = AudioProcessingState()
+)
 
 class PlaybackCoordinator(
     private val context: Context,
@@ -115,7 +82,6 @@ class PlaybackCoordinator(
     private val loadMutex = Mutex()
     private var activeLoadJob: Job? = null
     private var activeStreamJob: Job? = null
-    private var activeWaveformJob: Job? = null
     private var activeDecodeController: StreamingDecodeController? = null
     private var positionTickerJob: Job? = null
     private var stopAtTimerJob: Job? = null
@@ -209,7 +175,6 @@ class PlaybackCoordinator(
         loadGeneration.incrementAndGet()
         activeLoadJob?.cancel()
         activeStreamJob?.cancel()
-        activeWaveformJob?.cancel()
         persistDspJob?.cancel()
         cancelStopAtTimer()
         stopPositionTicker()
@@ -303,7 +268,7 @@ class PlaybackCoordinator(
                     handleTrackFinished()
                     break
                 }
-                delay(75L)
+                delay(100L)
             }
         }
     }
@@ -329,7 +294,6 @@ class PlaybackCoordinator(
         val myGen = loadGeneration.incrementAndGet()
         activeLoadJob?.cancel()
         activeStreamJob?.cancel()
-        activeWaveformJob?.cancel()
         stopPositionTicker()
         stopFallbackAudioTrack()
         NativeAudioEngine.pause()
@@ -345,8 +309,7 @@ class PlaybackCoordinator(
                         isLoadingTrack = true,
                         loadError = null,
                         isPlaying = false,
-                        durationMs = track.durationMs.coerceAtLeast(0L),
-                        waveformPeaks = FloatArray(0)
+                        durationMs = track.durationMs.coerceAtLeast(0L)
                     )
                 }
 
@@ -423,7 +386,15 @@ class PlaybackCoordinator(
                                             _uiState.update { it.copy(durationMs = actualDur) }
                                         }
                                     }
-                                }
+                                },
+                                getBufferedAheadMs = { NativeAudioEngine.getBufferedAheadMs() },
+                                getHighWaterMs = {
+                                    val tempoRatio = (_uiState.value.dspState.tempoPercent / 100.0).coerceAtLeast(1.0)
+                                    val baseLookahead = if (hardwareSpec.isLowRamDevice) 10_000.0 else 14_000.0
+                                    (baseLookahead * tempoRatio).coerceAtMost(hardwareSpec.decodeLookaheadMaxMs)
+                                },
+                                getTempoRatio = { (_uiState.value.dspState.tempoPercent / 100.0).coerceAtLeast(1.0) },
+                                isPlaybackActive = { _uiState.value.isPlaying }
                             )
                         } catch (ce: CancellationException) {
                             initialReadyDeferred.cancel(ce)
@@ -501,20 +472,6 @@ class PlaybackCoordinator(
         }
     }
 
-    private fun launchWaveformLoad(track: TrackEntity, gen: Long) {
-        activeWaveformJob?.cancel()
-        activeWaveformJob = scope.launch(Dispatchers.IO) {
-            val waveformDir = File(context.filesDir, "waveforms").apply { mkdirs() }
-            val peaksFile = File(waveformDir, "${track.id.hashCode()}_${track.lastModifiedMs}.peaks")
-            val cached = AudioDecoder.loadPeaksFromFile(peaksFile)
-            val peaks = cached ?: AudioDecoder.extractFastWaveformPeaks(context, track.uriString, 96).also {
-                AudioDecoder.savePeaksToFile(peaksFile, it)
-            }
-            if (loadGeneration.get() == gen && isActive) {
-                _uiState.update { it.copy(waveformPeaks = peaks) }
-            }
-        }
-    }
 
     private fun startPlaybackVerified(oboePreferred: Boolean) {
         ensureServiceStarted()
@@ -523,6 +480,7 @@ class PlaybackCoordinator(
             val started = NativeAudioEngine.play(allowWithoutOboe = false)
             if (started && NativeAudioEngine.isPlaying()) {
                 _uiState.update { it.copy(isPlaying = true, loadError = null) }
+                activeDecodeController?.signalWake()
                 startPositionTickerIfNeeded()
                 notifyService()
                 return
@@ -543,6 +501,7 @@ class PlaybackCoordinator(
             return
         }
         _uiState.update { it.copy(isPlaying = true, loadError = null) }
+        activeDecodeController?.signalWake()
         startPositionTickerIfNeeded()
         notifyService()
 
@@ -648,7 +607,6 @@ class PlaybackCoordinator(
             loadGeneration.incrementAndGet()
             activeLoadJob?.cancel()
             activeStreamJob?.cancel()
-            activeWaveformJob?.cancel()
             stopPositionTicker()
             stopFallbackAudioTrack()
             NativeAudioEngine.clearTrack()
@@ -658,8 +616,7 @@ class PlaybackCoordinator(
                     currentTrack = null,
                     isLoadingTrack = false,
                     isPlaying = false,
-                    durationMs = 0L,
-                    waveformPeaks = FloatArray(0)
+                    durationMs = 0L
                 )
             }
             notifyService()

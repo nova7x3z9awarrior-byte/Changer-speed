@@ -14,6 +14,7 @@ import android.util.Size
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
@@ -22,16 +23,30 @@ import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.*
+import androidx.compose.runtime.snapshots.SnapshotStateMap
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.RoundRect
+import androidx.compose.ui.geometry.Size as ComposeSize
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.ImageBitmapConfig
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.VectorPainter
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.example.musicspeed.core.util.DevicePerformanceProfile
 import com.example.musicspeed.core.util.HardwareTierSpec
@@ -44,25 +59,59 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
 import java.util.Collections
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.max
 import kotlin.math.roundToInt
 
 /**
- * Adaptive two-tier (Memory LRU + Persistent Disk) album art loader & cache:
- * - Tier 1: Synchronous LruCache hit check inside composition avoids frame-1 fallback icon flash
- * - Tier 2: Persistent JPEG cache in context.cacheDir/thumb_cache/ avoids re-decoding across launches
- * - In-flight request coalescing shares one background decode across identical album/track keys and
- *   cancels pending work when all visible requesters scroll offscreen
- * - Hardware-adaptive cache caps, thumbnail pixel targets, and background thread priority for 2 GB - 6 GB+ devices
+ * Scroll-state signal provided by LazyColumn containers so off-screen or mid-fling
+ * rows avoid expensive MediaMetadataRetriever / Binder I/O until scrolling settles,
+ * without triggering any recomposition inside list rows.
+ */
+private val IdleScrollSignal: StateFlow<Boolean> = MutableStateFlow(false)
+val LocalArtworkScrollSignal = staticCompositionLocalOf<StateFlow<Boolean>> { IdleScrollSignal }
+
+private val ShapeRadius4 = RoundedCornerShape(4.dp)
+private val ShapeRadius6 = RoundedCornerShape(6.dp)
+private val ShapeRadius10 = RoundedCornerShape(10.dp)
+private val ShapeRadius12 = RoundedCornerShape(12.dp)
+
+private fun cachedCornerShape(cornerRadius: Dp) = when (cornerRadius) {
+    0.dp -> RectangleShape
+    4.dp -> ShapeRadius4
+    6.dp -> ShapeRadius6
+    10.dp -> ShapeRadius10
+    12.dp -> ShapeRadius12
+    else -> RoundedCornerShape(cornerRadius)
+}
+
+/**
+ * High-performance, scroll-aware, per-track album art loader & cache:
+ * - Tier 1: Synchronous LruCache hit check inside composition (zero flicker even at 120 Hz fling)
+ * - Tier 2: Persistent JPEG cache in context.cacheDir/thumb_cache/ keyed strictly per track URI + mtime
+ *           so MediaStore folder-shared albumIds never leak one track's artwork onto unrelated tracks
+ * - Tier 3: Embedded cover extraction first; MediaStore album fallback only when the track has a named album
+ * - Persists known-missing artwork keys so tracks without covers never repeat MediaMetadataRetriever I/O
  */
 object AlbumArtCache {
     private const val DEFAULT_CACHE_KB = 12 * 1024
     private const val DEFAULT_DISK_BYTES = 24L * 1024L * 1024L
+    private const val MISSING_INDEX_FILE = "missing_art_v2.idx"
+    private const val MAX_MISSING_KEYS = 4000
 
     @Volatile
     private var maxCacheKb: Int = DEFAULT_CACHE_KB
@@ -76,6 +125,10 @@ object AlbumArtCache {
 
     @Volatile
     private var thumbDirCache: File? = null
+
+    private val legacyPurged = AtomicBoolean(false)
+    private val missingIndexLoaded = AtomicBoolean(false)
+    private val missingDirtyCount = AtomicInteger(0)
 
     private val memoryCache = object : LruCache<String, ImageBitmap>(DEFAULT_CACHE_KB) {
         override fun sizeOf(key: String, value: ImageBitmap): Int {
@@ -108,7 +161,6 @@ object AlbumArtCache {
         when {
             level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE -> {
                 memoryCache.evictAll()
-                missingKeys.clear()
             }
             level >= ComponentCallbacks2.TRIM_MEMORY_MODERATE ||
                 level == ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN -> {
@@ -116,7 +168,7 @@ object AlbumArtCache {
             }
             level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL -> {
                 memoryCache.trimToSize(maxCacheKb / 4)
-                if (missingKeys.size > 512) missingKeys.clear()
+                if (missingKeys.size > 1500) missingKeys.clear()
             }
             level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW -> {
                 memoryCache.trimToSize(maxCacheKb / 2)
@@ -127,19 +179,22 @@ object AlbumArtCache {
         }
     }
 
-    private fun cacheKey(
+    internal fun isNamedAlbum(albumName: String): Boolean {
+        val trimmed = albumName.trim()
+        return trimmed.isNotEmpty() &&
+            !trimmed.equals("<unknown album>", ignoreCase = true) &&
+            !trimmed.equals("<unknown>", ignoreCase = true) &&
+            !trimmed.equals("unknown", ignoreCase = true)
+    }
+
+    internal fun cacheKey(
         uriString: String,
-        albumId: Long,
         targetPx: Int,
         lastModifiedMs: Long = 0L
     ): String {
-        val bucket = if (targetPx <= 192) "thumb" else "large"
-        return if (albumId > 0L) {
-            "alb_${albumId}_$bucket"
-        } else {
-            val h = uriString.hashCode().toUInt().toString(16)
-            "uri_${h}_${lastModifiedMs}_$bucket"
-        }
+        val bucket = if (targetPx <= 192) "t" else "l"
+        val h = uriString.hashCode().toUInt().toString(16)
+        return "trk_${h}_${lastModifiedMs}_$bucket"
     }
 
     private fun getThumbDir(context: Context): File {
@@ -149,12 +204,40 @@ object AlbumArtCache {
         val appContext = context.applicationContext ?: context
         val dir = File(appContext.cacheDir, "thumb_cache")
         if (!dir.exists()) dir.mkdirs()
+        if (legacyPurged.compareAndSet(false, true)) {
+            // Clean up legacy alb_*.jpg / uri_*.jpg entries so shared folder covers never persist
+            dir.listFiles()?.forEach { f ->
+                val n = f.name
+                if (n.startsWith("alb_") || n.startsWith("uri_")) {
+                    f.delete()
+                }
+            }
+        }
         thumbDirCache = dir
         return dir
     }
 
-    private fun diskFileForKey(context: Context, key: String): File {
-        return File(getThumbDir(context), "$key.jpg")
+    private fun ensureMissingIndexLoaded(context: Context) {
+        if (!missingIndexLoaded.compareAndSet(false, true)) return
+        runCatching {
+            val idxFile = File(getThumbDir(context), MISSING_INDEX_FILE)
+            if (idxFile.exists() && idxFile.length() in 1L..262_144L) {
+                idxFile.forEachLine { line ->
+                    val trimmed = line.trim()
+                    if (trimmed.isNotEmpty() && missingKeys.size < MAX_MISSING_KEYS) {
+                        missingKeys.add(trimmed)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun persistMissingIndex(context: Context) {
+        runCatching {
+            val idxFile = File(getThumbDir(context), MISSING_INDEX_FILE)
+            val snapshot = synchronized(missingKeys) { missingKeys.take(MAX_MISSING_KEYS) }
+            idxFile.writeText(snapshot.joinToString("\n"))
+        }
     }
 
     private fun readFromDisk(context: Context, key: String, targetPx: Int): ImageBitmap? {
@@ -168,20 +251,20 @@ object AlbumArtCache {
         }.getOrNull()
     }
 
-    private fun writeToDisk(context: Context, key: String, bitmap: Bitmap) {
+    private fun writeToDisk(context: Context, key: String, bitmap: Bitmap, deferPrune: Boolean = false) {
         runCatching {
             val dir = getThumbDir(context)
             val file = File(dir, "$key.jpg")
             val tmp = File(dir, "$key.tmp")
             FileOutputStream(tmp).use { out ->
-                bitmap.compress(Bitmap.CompressFormat.JPEG, 84, out)
+                bitmap.compress(Bitmap.CompressFormat.JPEG, 82, out)
             }
             if (tmp.exists() && tmp.length() > 0L) {
                 tmp.renameTo(file)
             } else {
                 tmp.delete()
             }
-            if (diskWriteCounter.incrementAndGet() % 30 == 0) {
+            if (!deferPrune && diskWriteCounter.incrementAndGet() % 30 == 0) {
                 pruneDiskCacheIfNeeded(dir)
             }
         }
@@ -189,7 +272,7 @@ object AlbumArtCache {
 
     private fun pruneDiskCacheIfNeeded(dir: File) {
         if (!dir.exists()) return
-        val files = dir.listFiles() ?: return
+        val files = dir.listFiles()?.filter { it.name.endsWith(".jpg") } ?: return
         var total = 0L
         for (f in files) total += f.length()
         val limit = maxDiskCacheBytes
@@ -231,33 +314,35 @@ object AlbumArtCache {
 
     fun getCachedThumbnail(
         uriString: String?,
-        albumId: Long,
+        @Suppress("UNUSED_PARAMETER") albumId: Long = 0L,
         targetPx: Int = 128,
         lastModifiedMs: Long = 0L
     ): ImageBitmap? {
         if (uriString.isNullOrBlank()) return null
-        return memoryCache.get(cacheKey(uriString, albumId, targetPx, lastModifiedMs))
+        return memoryCache.get(cacheKey(uriString, targetPx, lastModifiedMs))
     }
 
     fun isKnownMissing(
         uriString: String?,
-        albumId: Long,
+        @Suppress("UNUSED_PARAMETER") albumId: Long = 0L,
         targetPx: Int = 128,
         lastModifiedMs: Long = 0L
     ): Boolean {
         if (uriString.isNullOrBlank()) return true
-        return missingKeys.contains(cacheKey(uriString, albumId, targetPx, lastModifiedMs))
+        return missingKeys.contains(cacheKey(uriString, targetPx, lastModifiedMs))
     }
 
     suspend fun loadThumbnailBitmap(
         context: Context,
         uriString: String,
-        albumId: Long,
+        albumId: Long = 0L,
         targetPx: Int = 128,
-        lastModifiedMs: Long = 0L
+        lastModifiedMs: Long = 0L,
+        albumName: String = "",
+        scrollSignal: StateFlow<Boolean>? = null
     ): ImageBitmap? {
         val appContext = context.applicationContext ?: context
-        val key = cacheKey(uriString, albumId, targetPx, lastModifiedMs)
+        val key = cacheKey(uriString, targetPx, lastModifiedMs)
         memoryCache.get(key)?.let { return it }
         if (missingKeys.contains(key)) return null
 
@@ -270,7 +355,15 @@ object AlbumArtCache {
             } else {
                 val created = InFlightEntry(
                     deferred = decodeScope.async(dispatcher) {
-                        decodeAndCache(appContext, key, uriString, albumId, targetPx)
+                        decodeAndCache(
+                            appContext = appContext,
+                            key = key,
+                            uriString = uriString,
+                            albumId = albumId,
+                            albumName = albumName,
+                            targetPx = targetPx,
+                            scrollSignal = scrollSignal
+                        )
                     }
                 )
                 created.deferred.invokeOnCompletion {
@@ -301,32 +394,47 @@ object AlbumArtCache {
         }
     }
 
-    private fun decodeAndCache(
+    private suspend fun decodeAndCache(
         appContext: Context,
         key: String,
         uriString: String,
         albumId: Long,
-        targetPx: Int
+        albumName: String,
+        targetPx: Int,
+        scrollSignal: StateFlow<Boolean>?
     ): ImageBitmap? {
         memoryCache.get(key)?.let { return it }
+        ensureMissingIndexLoaded(appContext)
+        if (missingKeys.contains(key)) return null
+
+        // Fast Tier 2 check: disk-cached JPEG thumbnail (does not invoke MediaMetadataRetriever)
+        val diskImg = readFromDisk(appContext, key, targetPx)
+        if (diskImg != null) {
+            memoryCache.put(key, diskImg)
+            return diskImg
+        }
+
+        // Wait until list scrolling settles before running heavy MediaMetadataRetriever / Binder I/O
+        if (scrollSignal != null && scrollSignal.value) {
+            scrollSignal.first { !it }
+        }
 
         val prevPriority = runCatching { Process.getThreadPriority(Process.myTid()) }.getOrNull()
         runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND) }
         return try {
-            readFromDisk(appContext, key, targetPx)?.let { diskImg ->
-                memoryCache.put(key, diskImg)
-                return diskImg
-            }
-
-            val bmp = decodeBestBitmap(appContext, uriString, albumId, targetPx)
+            val bmp = decodeBestBitmap(appContext, uriString, albumId, albumName, targetPx)
             if (bmp != null) {
-                writeToDisk(appContext, key, bmp)
+                val isScrollingNow = scrollSignal?.value == true
+                writeToDisk(appContext, key, bmp, deferPrune = isScrollingNow)
                 bmp.asImageBitmap().also { img ->
                     memoryCache.put(key, img)
                 }
             } else {
-                if (missingKeys.size > 2000) missingKeys.clear()
+                if (missingKeys.size >= MAX_MISSING_KEYS) missingKeys.clear()
                 missingKeys.add(key)
+                if (scrollSignal?.value != true && missingDirtyCount.incrementAndGet() % 20 == 0) {
+                    persistMissingIndex(appContext)
+                }
                 null
             }
         } finally {
@@ -339,12 +447,13 @@ object AlbumArtCache {
     suspend fun loadRawBitmapForNotification(
         context: Context,
         uriString: String,
-        albumId: Long
+        albumId: Long,
+        albumName: String = ""
     ): Bitmap? = withContext(artDispatcher) {
         val prevPriority = runCatching { Process.getThreadPriority(Process.myTid()) }.getOrNull()
         runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND) }
         try {
-            decodeBestBitmap(context.applicationContext ?: context, uriString, albumId, 320)
+            decodeBestBitmap(context.applicationContext ?: context, uriString, albumId, albumName, 320)
         } finally {
             if (prevPriority != null) {
                 runCatching { Process.setThreadPriority(prevPriority) }
@@ -356,24 +465,30 @@ object AlbumArtCache {
         context: Context,
         uriString: String,
         albumId: Long,
+        albumName: String,
         targetPx: Int
     ): Bitmap? {
         val uri = runCatching { Uri.parse(uriString) }.getOrNull() ?: return null
 
-        // 1. On Android Q+, MediaStore.loadThumbnail uses OS-cached thumbnails
+        // 1. Always inspect the audio file's true embedded cover first so unrelated tracks in the
+        //    same folder never display another track's artwork.
+        val embedded = extractEmbeddedBytes(context, uri)
+        if (embedded != null && embedded.isNotEmpty()) {
+            decodeSampledBytes(embedded, targetPx)?.let { return normalizeBitmap(it, targetPx) }
+        }
+
+        // 2. Only fall back to MediaStore album artwork when the track actually belongs to a named
+        //    album (skip <unknown album>, which Android groups by directory and shares across songs).
+        if (!isNamedAlbum(albumName)) {
+            return null
+        }
+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && uri.scheme == "content") {
             runCatching {
                 context.contentResolver.loadThumbnail(uri, Size(targetPx, targetPx), null)
             }.getOrNull()?.let { return normalizeBitmap(it, targetPx) }
         }
 
-        // 2. Embedded artwork from audio file header
-        val embedded = extractEmbeddedBytes(context, uri)
-        if (embedded != null && embedded.isNotEmpty()) {
-            decodeSampledBytes(embedded, targetPx)?.let { return normalizeBitmap(it, targetPx) }
-        }
-
-        // 3. MediaStore album art fallback URI
         if (albumId > 0L) {
             val albumArtUri = ContentUris.withAppendedId(
                 Uri.parse("content://media/external/audio/albumart"),
@@ -399,8 +514,41 @@ object AlbumArtCache {
     private fun normalizeBitmap(bitmap: Bitmap, targetPx: Int): Bitmap {
         val maxSide = max(bitmap.width, bitmap.height)
         val desiredMax = if (targetPx <= 192) (targetPx * 3) / 2 else targetPx * 2
+        val needsResize = maxSide > desiredMax && desiredMax > 0
+        val wantRgb565 = targetPx <= 192
+
+        // Fast single-allocation path for list thumbnails: scale + convert directly into RGB_565
+        if (wantRgb565 && (needsResize || bitmap.config != Bitmap.Config.RGB_565)) {
+            val dstW: Int
+            val dstH: Int
+            if (needsResize) {
+                val scale = targetPx.toFloat() / maxSide.toFloat()
+                dstW = (bitmap.width * scale).roundToInt().coerceAtLeast(1)
+                dstH = (bitmap.height * scale).roundToInt().coerceAtLeast(1)
+            } else {
+                dstW = bitmap.width.coerceAtLeast(1)
+                dstH = bitmap.height.coerceAtLeast(1)
+            }
+            val singleOut = runCatching {
+                Bitmap.createBitmap(dstW, dstH, Bitmap.Config.RGB_565).also { target ->
+                    val canvas = android.graphics.Canvas(target)
+                    val paint = android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG)
+                    canvas.drawBitmap(
+                        bitmap,
+                        null,
+                        android.graphics.Rect(0, 0, dstW, dstH),
+                        paint
+                    )
+                }
+            }.getOrNull()
+            if (singleOut != null) {
+                bitmap.recycle()
+                return singleOut
+            }
+        }
+
         var current = bitmap
-        if (maxSide > desiredMax && desiredMax > 0) {
+        if (needsResize) {
             val scale = targetPx.toFloat() / maxSide.toFloat()
             val newW = (bitmap.width * scale).roundToInt().coerceAtLeast(1)
             val newH = (bitmap.height * scale).roundToInt().coerceAtLeast(1)
@@ -408,13 +556,6 @@ object AlbumArtCache {
             if (scaled !== bitmap) {
                 bitmap.recycle()
                 current = scaled
-            }
-        }
-        if (targetPx <= 192 && current.config != Bitmap.Config.RGB_565) {
-            val converted = current.copy(Bitmap.Config.RGB_565, false)
-            if (converted != null) {
-                current.recycle()
-                current = converted
             }
         }
         return current
@@ -460,6 +601,7 @@ fun TrackArtworkBox(
     uriString: String?,
     albumId: Long = 0L,
     lastModifiedMs: Long = 0L,
+    albumName: String = "",
     size: Dp = 50.dp,
     cornerRadius: Dp = 4.dp,
     isActive: Boolean = false,
@@ -470,6 +612,7 @@ fun TrackArtworkBox(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val scrollSignal = LocalArtworkScrollSignal.current
     val hardwareSpec = remember(context) { DevicePerformanceProfile.resolve(context) }
     val targetPx = targetPxOverride ?: if (size >= 100.dp || fillContainer) {
         hardwareSpec.largeArtworkPx
@@ -478,35 +621,42 @@ fun TrackArtworkBox(
     }
 
     // Read memory cache synchronously first so already-decoded covers render immediately with zero flicker
-    val cachedSync = remember(uriString, albumId, targetPx, lastModifiedMs) {
+    val cachedSync = remember(uriString, targetPx, lastModifiedMs) {
         AlbumArtCache.getCachedThumbnail(uriString, albumId, targetPx, lastModifiedMs)
     }
-    var asyncBitmap by remember(uriString, albumId, targetPx, lastModifiedMs) {
+    var asyncBitmap by remember(uriString, targetPx, lastModifiedMs) {
         mutableStateOf<ImageBitmap?>(null)
     }
 
-    LaunchedEffect(uriString, albumId, targetPx, lastModifiedMs, cachedSync) {
+    LaunchedEffect(uriString, targetPx, lastModifiedMs, cachedSync) {
         if (cachedSync == null && !uriString.isNullOrBlank() &&
             !AlbumArtCache.isKnownMissing(uriString, albumId, targetPx, lastModifiedMs)
         ) {
+            // Tiny debounce cancels work immediately on rows flung rapidly off-screen
+            if (scrollSignal.value) {
+                delay(45L)
+            }
             asyncBitmap = AlbumArtCache.loadThumbnailBitmap(
                 context = context,
                 uriString = uriString,
                 albumId = albumId,
                 targetPx = targetPx,
-                lastModifiedMs = lastModifiedMs
+                lastModifiedMs = lastModifiedMs,
+                albumName = albumName,
+                scrollSignal = scrollSignal
             )
         }
     }
 
     val img = cachedSync ?: asyncBitmap
     val extras = com.example.ui.theme.LocalStudioThemeExtras.current
+    val shape = remember(cornerRadius) { cachedCornerShape(cornerRadius) }
     val baseModifier = if (fillContainer) modifier.fillMaxSize() else modifier.size(size)
 
     Box(
         contentAlignment = Alignment.Center,
         modifier = baseModifier
-            .then(if (cornerRadius > 0.dp) Modifier.clip(RoundedCornerShape(cornerRadius)) else Modifier)
+            .then(if (cornerRadius > 0.dp) Modifier.clip(shape) else Modifier)
             .background(extras.iconTileBg)
     ) {
         if (img != null) {
@@ -529,6 +679,200 @@ fun TrackArtworkBox(
             )
         }
     }
+}
+
+/**
+ * Centralized idle-only artwork loader for LazyColumn lists.
+ * Zero disk/MMR work occurs while [listState.isScrollInProgress] is true or during rapid
+ * up/down direction reversals (< 130ms settle window). Only newly decoded item keys update
+ * [artRevisionMap], invalidating solely the affected row's Draw phase without recomposing rows.
+ */
+@Composable
+fun <T> ViewportArtworkEffect(
+    listState: LazyListState,
+    items: List<T>,
+    targetPx: Int,
+    artRevisionMap: SnapshotStateMap<String, Int>,
+    uriProvider: (T) -> String?,
+    albumIdProvider: (T) -> Long,
+    lastModifiedProvider: (T) -> Long,
+    albumNameProvider: (T) -> String
+) {
+    val context = LocalContext.current
+    val hardwareSpec = remember(context) { DevicePerformanceProfile.resolve(context) }
+
+    LaunchedEffect(listState, items, targetPx) {
+        if (items.isEmpty()) return@LaunchedEffect
+        val gate = Semaphore(hardwareSpec.artDecodeParallelism.coerceIn(1, 3))
+
+        snapshotFlow {
+            if (listState.isScrollInProgress) {
+                null
+            } else {
+                val visible = listState.layoutInfo.visibleItemsInfo
+                if (visible.isEmpty()) 0L
+                else {
+                    val first = visible.first().index
+                    val last = visible.last().index
+                    (first.toLong() shl 32) or (last.toLong() and 0xFFFF_FFFFL)
+                }
+            }
+        }.collectLatest { rangePacked ->
+            if (rangePacked == null) return@collectLatest
+            // Debounce past rapid touch-and-fling reversals
+            delay(130L)
+
+            val visible = listState.layoutInfo.visibleItemsInfo
+            val startIdx = (visible.firstOrNull()?.index ?: 0).coerceIn(0, items.lastIndex)
+            val endIdx = ((visible.lastOrNull()?.index ?: 12) + 2).coerceIn(startIdx, items.lastIndex)
+
+            val candidates = ArrayList<T>((endIdx - startIdx + 1).coerceAtLeast(0))
+            for (idx in startIdx..endIdx) {
+                val item = items[idx]
+                val uri = uriProvider(item)
+                if (!uri.isNullOrBlank()) {
+                    val albumId = albumIdProvider(item)
+                    val mtime = lastModifiedProvider(item)
+                    if (AlbumArtCache.getCachedThumbnail(uri, albumId, targetPx, mtime) == null &&
+                        !AlbumArtCache.isKnownMissing(uri, albumId, targetPx, mtime)
+                    ) {
+                        candidates.add(item)
+                    }
+                }
+            }
+            if (candidates.isEmpty()) return@collectLatest
+
+            coroutineScope {
+                candidates.map { item ->
+                    async {
+                        val uri = uriProvider(item) ?: return@async
+                        val albumId = albumIdProvider(item)
+                        val mtime = lastModifiedProvider(item)
+                        val key = AlbumArtCache.cacheKey(uri, targetPx, mtime)
+                        val decoded = gate.withPermit {
+                            AlbumArtCache.loadThumbnailBitmap(
+                                context = context,
+                                uriString = uri,
+                                albumId = albumId,
+                                targetPx = targetPx,
+                                lastModifiedMs = mtime,
+                                albumName = albumNameProvider(item),
+                                scrollSignal = null
+                            )
+                        }
+                        if (decoded != null) {
+                            artRevisionMap[key] = (artRevisionMap[key] ?: 0) + 1
+                        }
+                    }
+                }.awaitAll()
+            }
+        }
+    }
+}
+
+/**
+ * Single-leaf-node artwork renderer for dense LazyColumn rows.
+ * Eliminates child Box/Image/Icon subtrees, Modifier.clip GPU layers, and per-row coroutines.
+ */
+@Composable
+fun TrackRowArtworkLeaf(
+    uriString: String?,
+    albumId: Long = 0L,
+    lastModifiedMs: Long = 0L,
+    targetPx: Int,
+    size: Dp,
+    cornerRadius: Dp,
+    tileBgColor: Color,
+    iconTintColor: Color,
+    fallbackPainter: VectorPainter,
+    artRevisionProvider: ((String) -> Int)? = null,
+    modifier: Modifier = Modifier
+) {
+    val cacheKey = if (uriString.isNullOrBlank()) null else AlbumArtCache.cacheKey(uriString, targetPx, lastModifiedMs)
+
+    Spacer(
+        modifier = modifier
+            .size(size)
+            .drawWithCache {
+                val radiusPx = cornerRadius.toPx()
+                val clipPathObj = if (radiusPx > 0f) {
+                    Path().apply {
+                        addRoundRect(
+                            RoundRect(
+                                left = 0f,
+                                top = 0f,
+                                right = this@drawWithCache.size.width,
+                                bottom = this@drawWithCache.size.height,
+                                cornerRadius = CornerRadius(radiusPx, radiusPx)
+                            )
+                        )
+                    }
+                } else null
+
+                val iconSidePx = this.size.width * 0.48f
+                val iconOffset = (this.size.width - iconSidePx) * 0.5f
+                val iconColorFilter = ColorFilter.tint(iconTintColor)
+                val dstW = this.size.width.roundToInt().coerceAtLeast(1)
+                val dstH = this.size.height.roundToInt().coerceAtLeast(1)
+
+                onDrawBehind {
+                    // Observing only this row's cache key revision invalidates Draw without recomposition
+                    if (cacheKey != null) {
+                        artRevisionProvider?.invoke(cacheKey)
+                    }
+                    val img = if (uriString != null) {
+                        AlbumArtCache.getCachedThumbnail(uriString, albumId, targetPx, lastModifiedMs)
+                    } else null
+
+                    if (clipPathObj != null) {
+                        drawPath(clipPathObj, tileBgColor)
+                    } else {
+                        drawRect(tileBgColor)
+                    }
+
+                    if (img != null) {
+                        val iw = img.width
+                        val ih = img.height
+                        val srcSize: IntSize
+                        val srcOffset: IntOffset
+                        if (iw > 0 && ih > 0 && iw != ih) {
+                            val side = minOf(iw, ih)
+                            srcOffset = IntOffset((iw - side) / 2, (ih - side) / 2)
+                            srcSize = IntSize(side, side)
+                        } else {
+                            srcOffset = IntOffset.Zero
+                            srcSize = IntSize(iw, ih)
+                        }
+                        if (clipPathObj != null) {
+                            clipPath(clipPathObj) {
+                                drawImage(
+                                    image = img,
+                                    srcOffset = srcOffset,
+                                    srcSize = srcSize,
+                                    dstSize = IntSize(dstW, dstH)
+                                )
+                            }
+                        } else {
+                            drawImage(
+                                image = img,
+                                srcOffset = srcOffset,
+                                srcSize = srcSize,
+                                dstSize = IntSize(dstW, dstH)
+                            )
+                        }
+                    } else {
+                        translate(left = iconOffset, top = iconOffset) {
+                            with(fallbackPainter) {
+                                draw(
+                                    size = ComposeSize(iconSidePx, iconSidePx),
+                                    colorFilter = iconColorFilter
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+    )
 }
 
 @Composable
@@ -554,6 +898,7 @@ fun PlaylistCollageArtwork(
             uriString = first.uriString,
             albumId = first.albumId,
             lastModifiedMs = first.lastModifiedMs,
+            albumName = first.album,
             size = size,
             cornerRadius = cornerRadius,
             fallbackIcon = Icons.Rounded.Album
@@ -562,19 +907,20 @@ fun PlaylistCollageArtwork(
     }
 
     val half = size / 2
+    val shape = remember(cornerRadius) { cachedCornerShape(cornerRadius) }
     Column(
         modifier = Modifier
             .size(size)
-            .clip(RoundedCornerShape(cornerRadius))
+            .clip(shape)
             .background(MaterialTheme.colorScheme.surfaceVariant)
     ) {
         Row(modifier = Modifier.weight(1f)) {
-            TrackArtworkBox(previewTracks[0].uriString, previewTracks[0].albumId, previewTracks[0].lastModifiedMs, size = half, cornerRadius = 0.dp)
-            TrackArtworkBox(previewTracks[1].uriString, previewTracks[1].albumId, previewTracks[1].lastModifiedMs, size = half, cornerRadius = 0.dp)
+            TrackArtworkBox(previewTracks[0].uriString, previewTracks[0].albumId, previewTracks[0].lastModifiedMs, previewTracks[0].album, size = half, cornerRadius = 0.dp)
+            TrackArtworkBox(previewTracks[1].uriString, previewTracks[1].albumId, previewTracks[1].lastModifiedMs, previewTracks[1].album, size = half, cornerRadius = 0.dp)
         }
         Row(modifier = Modifier.weight(1f)) {
-            TrackArtworkBox(previewTracks[2].uriString, previewTracks[2].albumId, previewTracks[2].lastModifiedMs, size = half, cornerRadius = 0.dp)
-            TrackArtworkBox(previewTracks[3].uriString, previewTracks[3].albumId, previewTracks[3].lastModifiedMs, size = half, cornerRadius = 0.dp)
+            TrackArtworkBox(previewTracks[2].uriString, previewTracks[2].albumId, previewTracks[2].lastModifiedMs, previewTracks[2].album, size = half, cornerRadius = 0.dp)
+            TrackArtworkBox(previewTracks[3].uriString, previewTracks[3].albumId, previewTracks[3].lastModifiedMs, previewTracks[3].album, size = half, cornerRadius = 0.dp)
         }
     }
 }

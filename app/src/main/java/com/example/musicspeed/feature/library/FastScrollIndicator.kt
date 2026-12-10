@@ -1,34 +1,38 @@
 package com.example.musicspeed.feature.library
 
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlin.math.roundToInt
 
 /**
- * Slim right-edge fast-scroll bar with draggable pill thumb and zero popup preview overhead.
- * Uses a single conflated scroll-request channel to avoid allocating coroutines per drag frame,
- * auto-hides smoothly when idle, and never interferes with list item taps or horizontal swiping.
+ * Ultra-lightweight right-edge fast-scroll bar with zero scroll-frame recompositions:
+ * - Reads LazyListState scroll metrics exclusively inside drawBehind (no per-pixel recomposition)
+ * - Uses a slim 20dp right-edge hit target so it never collides with track row 3-dot buttons
+ * - Uses a single conflated Channel for tap/drag jumps with zero preview popup overhead
  */
 @Composable
 fun BoxScope.LazyListFastScrollbar(
@@ -38,10 +42,11 @@ fun BoxScope.LazyListFastScrollbar(
     if (itemCount <= 12) return
 
     val density = LocalDensity.current
-    var viewportHeightPx by remember { mutableIntStateOf(0) }
-    var isDragging by remember { mutableStateOf(false) }
-    var dragFraction by remember { mutableFloatStateOf(0f) }
-    var showOverlay by remember { mutableStateOf(false) }
+    val itemCountState = rememberUpdatedState(itemCount)
+    val viewportHeightPx = remember { mutableIntStateOf(0) }
+    val isDragging = remember { mutableStateOf(false) }
+    val dragFraction = remember { mutableFloatStateOf(0f) }
+    val showOverlay = remember { mutableStateOf(false) }
 
     val scrollTargets = remember(listState) { Channel<Int>(Channel.CONFLATED) }
 
@@ -57,108 +62,126 @@ fun BoxScope.LazyListFastScrollbar(
 
     val thumbHeightPx = with(density) { 42.dp.toPx() }
     val verticalPadPx = with(density) { 8.dp.toPx() }
+    val thumbRightPadPx = with(density) { 3.dp.toPx() }
+    val normalWidthPx = with(density) { 4.dp.toPx() }
+    val dragWidthPx = with(density) { 6.dp.toPx() }
+    val trackWidthPx = with(density) { 2.dp.toPx() }
 
-    val scrollFraction by remember(itemCount) {
-        derivedStateOf {
-            val info = listState.layoutInfo
-            val visibleCount = info.visibleItemsInfo.size.coerceAtLeast(1)
-            val totalScrollable = (itemCount - visibleCount).coerceAtLeast(1)
-            val firstIdx = listState.firstVisibleItemIndex.coerceIn(0, totalScrollable)
-            val firstItemSize = info.visibleItemsInfo.firstOrNull()?.size?.coerceAtLeast(1) ?: 1
-            val subFraction = (listState.firstVisibleItemScrollOffset.toFloat() / firstItemSize.toFloat()).coerceIn(0f, 1f)
-            ((firstIdx.toFloat() + subFraction) / totalScrollable.toFloat()).coerceIn(0f, 1f)
-        }
+    LaunchedEffect(listState) {
+        snapshotFlow { listState.isScrollInProgress || isDragging.value }
+            .distinctUntilChanged()
+            .collectLatest { active ->
+                if (active) {
+                    showOverlay.value = true
+                } else {
+                    delay(1100L)
+                    showOverlay.value = false
+                }
+            }
     }
 
-    val activeFraction = if (isDragging) dragFraction else scrollFraction
-
-    LaunchedEffect(listState.isScrollInProgress, isDragging) {
-        if (listState.isScrollInProgress || isDragging) {
-            showOverlay = true
-        } else {
-            delay(1150L)
-            showOverlay = false
-        }
-    }
-
-    val overlayAlpha by animateFloatAsState(
-        targetValue = if (showOverlay) 1f else 0f,
-        animationSpec = tween(durationMillis = if (showOverlay) 140 else 320),
+    val overlayAlphaState = animateFloatAsState(
+        targetValue = if (showOverlay.value) 1f else 0f,
+        animationSpec = tween(durationMillis = if (showOverlay.value) 120 else 280),
         label = "fast_scroll_alpha"
     )
-    val thumbWidth by animateDpAsState(
-        targetValue = if (isDragging) 6.dp else 4.dp,
-        animationSpec = tween(120),
+    val thumbWidthState = animateFloatAsState(
+        targetValue = if (isDragging.value) dragWidthPx else normalWidthPx,
+        animationSpec = tween(100),
         label = "fast_scroll_thumb_w"
     )
 
-    val usableTravelPx = (viewportHeightPx.toFloat() - verticalPadPx * 2f - thumbHeightPx).coerceAtLeast(1f)
-    val thumbTopPx = verticalPadPx + activeFraction * usableTravelPx
+    val primaryColor = MaterialTheme.colorScheme.primary
+    val trackColor = MaterialTheme.colorScheme.onSurfaceVariant
 
     Box(
         modifier = Modifier
             .align(Alignment.CenterEnd)
             .fillMaxHeight()
-            .width(34.dp)
-            .onSizeChanged { viewportHeightPx = it.height }
-            .pointerInput(itemCount, viewportHeightPx) {
+            .width(20.dp)
+            .onSizeChanged { viewportHeightPx.intValue = it.height }
+            .pointerInput(listState) {
                 detectTapGestures { offset ->
-                    if (viewportHeightPx <= 0) return@detectTapGestures
-                    val frac = ((offset.y - verticalPadPx - thumbHeightPx / 2f) / usableTravelPx).coerceIn(0f, 1f)
-                    dragFraction = frac
-                    showOverlay = true
-                    val target = (frac * (itemCount - 1)).roundToInt().coerceIn(0, itemCount - 1)
+                    val h = viewportHeightPx.intValue
+                    val count = itemCountState.value
+                    if (h <= 0 || count <= 1) return@detectTapGestures
+                    val usable = (h.toFloat() - verticalPadPx * 2f - thumbHeightPx).coerceAtLeast(1f)
+                    val frac = ((offset.y - verticalPadPx - thumbHeightPx * 0.5f) / usable).coerceIn(0f, 1f)
+                    dragFraction.floatValue = frac
+                    showOverlay.value = true
+                    val target = (frac * (count - 1)).roundToInt().coerceIn(0, count - 1)
                     scrollTargets.trySend(target)
                 }
             }
-            .pointerInput(itemCount, viewportHeightPx) {
+            .pointerInput(listState) {
                 detectDragGestures(
                     onDragStart = { startOffset ->
-                        isDragging = true
-                        showOverlay = true
-                        if (viewportHeightPx > 0) {
-                            val frac = ((startOffset.y - verticalPadPx - thumbHeightPx / 2f) / usableTravelPx).coerceIn(0f, 1f)
-                            dragFraction = frac
-                            val target = (frac * (itemCount - 1)).roundToInt().coerceIn(0, itemCount - 1)
+                        isDragging.value = true
+                        showOverlay.value = true
+                        val h = viewportHeightPx.intValue
+                        val count = itemCountState.value
+                        if (h > 0 && count > 1) {
+                            val usable = (h.toFloat() - verticalPadPx * 2f - thumbHeightPx).coerceAtLeast(1f)
+                            val frac = ((startOffset.y - verticalPadPx - thumbHeightPx * 0.5f) / usable).coerceIn(0f, 1f)
+                            dragFraction.floatValue = frac
+                            val target = (frac * (count - 1)).roundToInt().coerceIn(0, count - 1)
                             scrollTargets.trySend(target)
                         }
                     },
-                    onDragEnd = { isDragging = false },
-                    onDragCancel = { isDragging = false },
+                    onDragEnd = { isDragging.value = false },
+                    onDragCancel = { isDragging.value = false },
                     onDrag = { change, _ ->
                         change.consume()
-                        if (viewportHeightPx > 0) {
-                            val frac = ((change.position.y - verticalPadPx - thumbHeightPx / 2f) / usableTravelPx).coerceIn(0f, 1f)
-                            dragFraction = frac
-                            val target = (frac * (itemCount - 1)).roundToInt().coerceIn(0, itemCount - 1)
+                        val h = viewportHeightPx.intValue
+                        val count = itemCountState.value
+                        if (h > 0 && count > 1) {
+                            val usable = (h.toFloat() - verticalPadPx * 2f - thumbHeightPx).coerceAtLeast(1f)
+                            val frac = ((change.position.y - verticalPadPx - thumbHeightPx * 0.5f) / usable).coerceIn(0f, 1f)
+                            dragFraction.floatValue = frac
+                            val target = (frac * (count - 1)).roundToInt().coerceIn(0, count - 1)
                             scrollTargets.trySend(target)
                         }
                     }
                 )
             }
-            .testTag("fast_scroll_thumb")
-    ) {
-        if (overlayAlpha > 0.01f) {
-            if (isDragging) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.CenterEnd)
-                        .padding(end = 5.dp, top = 8.dp, bottom = 8.dp)
-                        .width(2.dp)
-                        .fillMaxHeight()
-                        .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.22f * overlayAlpha))
+            .drawBehind {
+                val alpha = overlayAlphaState.value
+                if (alpha <= 0.01f) return@drawBehind
+                val count = itemCountState.value
+                val dragging = isDragging.value
+                val usable = (size.height - verticalPadPx * 2f - thumbHeightPx).coerceAtLeast(1f)
+                val fraction = if (dragging) {
+                    dragFraction.floatValue
+                } else {
+                    val info = listState.layoutInfo
+                    val visibleCount = info.visibleItemsInfo.size.coerceAtLeast(1)
+                    val totalScrollable = (count - visibleCount).coerceAtLeast(1)
+                    val firstIdx = listState.firstVisibleItemIndex.coerceIn(0, totalScrollable)
+                    val firstSize = info.visibleItemsInfo.firstOrNull()?.size?.coerceAtLeast(1) ?: 1
+                    val sub = (listState.firstVisibleItemScrollOffset.toFloat() / firstSize.toFloat()).coerceIn(0f, 1f)
+                    ((firstIdx.toFloat() + sub) / totalScrollable.toFloat()).coerceIn(0f, 1f)
+                }
+
+                if (dragging) {
+                    val trackX = size.width - thumbRightPadPx - normalWidthPx * 0.5f - trackWidthPx * 0.5f
+                    drawRect(
+                        color = trackColor.copy(alpha = 0.22f * alpha),
+                        topLeft = Offset(trackX, verticalPadPx),
+                        size = Size(trackWidthPx, size.height - verticalPadPx * 2f)
+                    )
+                }
+
+                val tw = thumbWidthState.value
+                val topY = verticalPadPx + fraction * usable
+                val leftX = size.width - thumbRightPadPx - tw
+                val radius = tw * 0.5f
+                drawRoundRect(
+                    color = primaryColor.copy(alpha = alpha),
+                    topLeft = Offset(leftX, topY),
+                    size = Size(tw, thumbHeightPx),
+                    cornerRadius = CornerRadius(radius, radius)
                 )
             }
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .offset { IntOffset(x = -with(density) { 4.dp.roundToPx() }, y = thumbTopPx.roundToInt()) }
-                    .alpha(overlayAlpha)
-                    .width(thumbWidth)
-                    .height(42.dp)
-                    .clip(RoundedCornerShape(3.dp))
-                    .background(MaterialTheme.colorScheme.primary)
-            )
-        }
-    }
+            .testTag("fast_scroll_thumb")
+    )
 }

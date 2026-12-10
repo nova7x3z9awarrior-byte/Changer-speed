@@ -19,7 +19,7 @@ import kotlinx.coroutines.launch
 class MediaStoreObserver(
     private val context: Context,
     private val scope: CoroutineScope,
-    private val debounceMs: Long = 900L,
+    private val debounceMs: Long = 1500L,
     private val onMediaChanged: () -> Unit
 ) {
     private var registered = false

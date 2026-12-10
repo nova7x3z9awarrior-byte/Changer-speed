@@ -170,6 +170,7 @@ fun PlayerScreen(
                 uriString = track?.uriString,
                 albumId = track?.albumId ?: 0L,
                 lastModifiedMs = track?.lastModifiedMs ?: 0L,
+                albumName = track?.album ?: "",
                 size = 40.dp,
                 cornerRadius = 12.dp,
                 isActive = true
@@ -453,11 +454,12 @@ fun PlayerScreen(
 
         HorizontalDivider(color = MaterialTheme.colorScheme.outline)
 
-        // 5. Open Flat Studio Space (No waveform visualizer; expands 6-param Reverb when opened)
+        // 5. Open Flat Studio Space (strictly inert — zero seek/touch listeners; expands 6-param Reverb when opened)
         Box(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
+                .testTag("player_open_studio_space")
         ) {
             androidx.compose.animation.AnimatedVisibility(
                 visible = reverbExpanded,
@@ -805,6 +807,7 @@ fun PlayerScreen(
                                         uriString = qTrack.uriString,
                                         albumId = qTrack.albumId,
                                         lastModifiedMs = qTrack.lastModifiedMs,
+                                        albumName = qTrack.album,
                                         size = 40.dp,
                                         cornerRadius = 10.dp
                                     )

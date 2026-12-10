@@ -51,63 +51,65 @@ fun MusicSpeedTheme(
     val primary = Color(accentColor.accentHex)
     val accentHover = Color(accentColor.accentHoverHex)
     val onPrimary = Color(accentColor.onAccentHex)
-    val accentTint = primary.copy(alpha = 0.14f)
+    val accentTint = remember(primary) { primary.copy(alpha = 0.14f) }
 
-    val colorScheme = when {
-        amoledBlackMode -> darkColorScheme(
-            primary = primary,
-            onPrimary = onPrimary,
-            primaryContainer = accentTint,
-            onPrimaryContainer = primary,
-            secondary = primary,
-            onSecondary = onPrimary,
-            background = AmoledBlackBg,
-            onBackground = StudioDarkOnBg,
-            surface = AmoledBlackSurface,
-            onSurface = StudioDarkOnBg,
-            surfaceVariant = AmoledBlackSurfaceVariant,
-            onSurfaceVariant = StudioDarkOnSurfaceVariant,
-            surfaceContainerHigh = Color(0xFF101318),
-            outline = AmoledBlackOutline,
-            error = SemanticError,
-            onError = Color.White
-        )
-        themeMode == AppThemeMode.DARK_BLUE -> darkColorScheme(
-            primary = primary,
-            onPrimary = onPrimary,
-            primaryContainer = accentTint,
-            onPrimaryContainer = primary,
-            secondary = primary,
-            onSecondary = onPrimary,
-            background = DarkBlueBg,
-            onBackground = DarkBlueOnBg,
-            surface = DarkBlueSurface,
-            onSurface = DarkBlueOnBg,
-            surfaceVariant = DarkBlueSurfaceVariant,
-            onSurfaceVariant = DarkBlueOnSurfaceVariant,
-            surfaceContainerHigh = Color(0xFF102242),
-            outline = DarkBlueOutline,
-            error = SemanticError,
-            onError = Color.White
-        )
-        else -> darkColorScheme(
-            primary = primary,
-            onPrimary = onPrimary,
-            primaryContainer = accentTint,
-            onPrimaryContainer = primary,
-            secondary = primary,
-            onSecondary = onPrimary,
-            background = StudioDarkBg,
-            onBackground = StudioDarkOnBg,
-            surface = StudioDarkSurface,
-            onSurface = StudioDarkOnBg,
-            surfaceVariant = StudioDarkSurfaceVariant,
-            onSurfaceVariant = StudioDarkOnSurfaceVariant,
-            surfaceContainerHigh = Color(0xFF13171D),
-            outline = StudioDarkOutline,
-            error = SemanticError,
-            onError = Color.White
-        )
+    val colorScheme = remember(amoledBlackMode, themeMode, primary, onPrimary, accentTint) {
+        when {
+            amoledBlackMode -> darkColorScheme(
+                primary = primary,
+                onPrimary = onPrimary,
+                primaryContainer = accentTint,
+                onPrimaryContainer = primary,
+                secondary = primary,
+                onSecondary = onPrimary,
+                background = AmoledBlackBg,
+                onBackground = StudioDarkOnBg,
+                surface = AmoledBlackSurface,
+                onSurface = StudioDarkOnBg,
+                surfaceVariant = AmoledBlackSurfaceVariant,
+                onSurfaceVariant = StudioDarkOnSurfaceVariant,
+                surfaceContainerHigh = Color(0xFF101318),
+                outline = AmoledBlackOutline,
+                error = SemanticError,
+                onError = Color.White
+            )
+            themeMode == AppThemeMode.DARK_BLUE -> darkColorScheme(
+                primary = primary,
+                onPrimary = onPrimary,
+                primaryContainer = accentTint,
+                onPrimaryContainer = primary,
+                secondary = primary,
+                onSecondary = onPrimary,
+                background = DarkBlueBg,
+                onBackground = DarkBlueOnBg,
+                surface = DarkBlueSurface,
+                onSurface = DarkBlueOnBg,
+                surfaceVariant = DarkBlueSurfaceVariant,
+                onSurfaceVariant = DarkBlueOnSurfaceVariant,
+                surfaceContainerHigh = Color(0xFF102242),
+                outline = DarkBlueOutline,
+                error = SemanticError,
+                onError = Color.White
+            )
+            else -> darkColorScheme(
+                primary = primary,
+                onPrimary = onPrimary,
+                primaryContainer = accentTint,
+                onPrimaryContainer = primary,
+                secondary = primary,
+                onSecondary = onPrimary,
+                background = StudioDarkBg,
+                onBackground = StudioDarkOnBg,
+                surface = StudioDarkSurface,
+                onSurface = StudioDarkOnBg,
+                surfaceVariant = StudioDarkSurfaceVariant,
+                onSurfaceVariant = StudioDarkOnSurfaceVariant,
+                surfaceContainerHigh = Color(0xFF13171D),
+                outline = StudioDarkOutline,
+                error = SemanticError,
+                onError = Color.White
+            )
+        }
     }
 
     val extras = remember(

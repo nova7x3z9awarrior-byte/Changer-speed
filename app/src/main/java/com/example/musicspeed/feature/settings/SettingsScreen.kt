@@ -53,10 +53,6 @@ private enum class StorageClearTarget(val title: String, val message: String) {
         "Clear Artwork Cache?",
         "Cached album thumbnails will be removed and regenerated automatically when needed."
     ),
-    WAVEFORM(
-        "Clear Waveform Cache?",
-        "Saved waveform peak files will be removed to free internal storage."
-    ),
     TEMP(
         "Clear Temporary Files?",
         "Temporary export and cache files will be deleted. Your songs, playlists, and settings stay intact."
@@ -189,7 +185,6 @@ fun SettingsScreen(
         onToggleAiLowMemoryMode = viewModel::setAiLowMemoryMode,
         storageUsage = storageUsage,
         onClearArtworkCache = viewModel::clearArtworkCache,
-        onClearWaveformCache = viewModel::clearWaveformCache,
         onClearTempFiles = viewModel::clearTempFiles,
         onExportBackup = { exportBackupLauncher.launch("music_speed_settings_backup.json") },
         onImportBackup = { importBackupLauncher.launch(arrayOf("application/json", "*/*")) },
@@ -293,7 +288,6 @@ fun SettingsScreenContent(
     onToggleAiLowMemoryMode: (Boolean) -> Unit = {},
     storageUsage: StorageUsageBreakdown = StorageUsageBreakdown(),
     onClearArtworkCache: () -> Unit = {},
-    onClearWaveformCache: () -> Unit = {},
     onClearTempFiles: () -> Unit = {},
     onExportBackup: () -> Unit = {},
     onImportBackup: () -> Unit = {}
@@ -799,7 +793,14 @@ fun SettingsScreenContent(
                                     .defaultMinSize(minHeight = 48.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                TrackArtworkBox(track.uriString, track.albumId, size = 40.dp, cornerRadius = 10.dp)
+                                TrackArtworkBox(
+                                    uriString = track.uriString,
+                                    albumId = track.albumId,
+                                    lastModifiedMs = track.lastModifiedMs,
+                                    albumName = track.album,
+                                    size = 40.dp,
+                                    cornerRadius = 10.dp
+                                )
                                 Column(
                                     modifier = Modifier
                                         .weight(1f)
@@ -967,13 +968,6 @@ fun SettingsScreenContent(
                 )
                 SettingsSubDivider()
                 StorageCacheRow(
-                    title = "Waveform Cache",
-                    bytes = storageUsage.waveformCacheBytes,
-                    onClearClick = { pendingClearTarget = StorageClearTarget.WAVEFORM },
-                    testTag = "settings_clear_waveform_cache"
-                )
-                SettingsSubDivider()
-                StorageCacheRow(
                     title = "Temporary Files",
                     bytes = storageUsage.tempFilesBytes,
                     onClearClick = { pendingClearTarget = StorageClearTarget.TEMP },
@@ -1056,7 +1050,6 @@ fun SettingsScreenContent(
                     onClick = {
                         when (target) {
                             StorageClearTarget.ARTWORK -> onClearArtworkCache()
-                            StorageClearTarget.WAVEFORM -> onClearWaveformCache()
                             StorageClearTarget.TEMP -> onClearTempFiles()
                         }
                         pendingClearTarget = null

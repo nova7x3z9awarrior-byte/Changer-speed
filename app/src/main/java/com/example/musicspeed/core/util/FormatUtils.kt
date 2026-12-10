@@ -8,11 +8,15 @@ object FormatUtils {
         val hrs = totalSec / 3600L
         val mins = (totalSec % 3600L) / 60L
         val secs = totalSec % 60L
-        return if (hrs > 0) {
-            String.format(Locale.US, "%d:%02d:%02d", hrs, mins, secs)
-        } else {
-            String.format(Locale.US, "%02d:%02d", mins, secs)
+        val sb = StringBuilder(9)
+        if (hrs > 0L) {
+            sb.append(hrs).append(':')
         }
+        if (mins < 10L) sb.append('0')
+        sb.append(mins).append(':')
+        if (secs < 10L) sb.append('0')
+        sb.append(secs)
+        return sb.toString()
     }
 
     fun formatTimePreciseMs(ms: Long): String {
@@ -21,7 +25,12 @@ object FormatUtils {
         val mins = totalSec / 60L
         val secs = totalSec % 60L
         val tenths = (clamped % 1000L) / 100L
-        return String.format(Locale.US, "%02d:%02d.%d", mins, secs, tenths)
+        val sb = StringBuilder(8)
+        if (mins < 10L) sb.append('0')
+        sb.append(mins).append(':')
+        if (secs < 10L) sb.append('0')
+        sb.append(secs).append('.').append(tenths)
+        return sb.toString()
     }
 
     fun formatFileSize(bytes: Long): String {

@@ -32,14 +32,17 @@ import com.example.musicspeed.domain.model.AudioLatencyMode
 import com.example.musicspeed.domain.model.AudioQualityMode
 import com.example.musicspeed.domain.model.BuiltInReverbPreset
 import com.example.musicspeed.domain.model.FontSizeScale
+import com.example.musicspeed.MusicSpeedApplication
 import com.example.musicspeed.feature.AiModelEntry
 import com.example.musicspeed.feature.DrawerSection
 import com.example.musicspeed.feature.MainViewModel
 import com.example.musicspeed.feature.StorageUsageBreakdown
 import com.example.musicspeed.feature.library.DrawerMotionState
 import com.example.musicspeed.feature.library.HalfScreenNavigationOverlay
+import com.example.musicspeed.feature.library.LibraryScreen
 import com.example.musicspeed.feature.library.TrackListBody
 import com.example.musicspeed.feature.library.TrackRowItem
+import com.example.musicspeed.feature.player.PlayerScreen
 import com.example.musicspeed.feature.player.ReverbExpandedPanel
 import com.example.musicspeed.feature.settings.SettingsScreenContent
 import com.example.musicspeed.playback.MiniPlayerState
@@ -548,7 +551,7 @@ class MusicSpeedRobolectricTest {
                     isNnapiSupported = true,
                     aiModels = listOf(AiModelEntry("demucs_v4.onnx", "/tmp/demucs_v4.onnx", 1024L * 1024L)),
                     onSelectAiProcessingMode = { aiMode = it },
-                    storageUsage = StorageUsageBreakdown(artworkCacheBytes = 4096L, waveformCacheBytes = 2048L, tempFilesBytes = 1024L),
+                    storageUsage = StorageUsageBreakdown(artworkCacheBytes = 4096L, tempFilesBytes = 1024L),
                     onClearArtworkCache = { clearedArtwork = true },
                     onExportBackup = { exportedBackup = true },
                     onImportBackup = { restoredBackup = true }
@@ -601,5 +604,116 @@ class MusicSpeedRobolectricTest {
         composeRule.waitForIdle()
         assertTrue(exportedBackup)
         assertTrue(restoredBackup)
+    }
+
+    @Test
+    fun `track row three-dot button opens menu without colliding with fast scroll bar`() {
+        val sampleTracks = (1..25).map { idx ->
+            TrackEntity(
+                id = "track_$idx",
+                uriString = "file:///music/song_$idx.mp3",
+                title = "Track $idx",
+                artist = "Artist $idx",
+                album = "Album $idx",
+                durationMs = 180_000L,
+                format = "MP3",
+                sizeBytes = 3_000_000L
+            )
+        }
+        var sharedId: String? = null
+
+        composeRule.setContent {
+            MusicSpeedTheme {
+                TrackListBody(
+                    tracks = sampleTracks,
+                    currentTrackId = null,
+                    favoriteIds = emptySet(),
+                    emptyTitle = "Empty",
+                    emptySubtitle = "None",
+                    onPlayTrack = {},
+                    onAddToPlaylist = {},
+                    onToggleFavorite = {},
+                    onShareTrack = { sharedId = it.id },
+                    onShowDetails = {},
+                    onHideTrack = {},
+                    onDeleteTrack = {},
+                    onPlayNext = {},
+                    onAddToQueue = {},
+                    onScan = {},
+                    onImport = {}
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("fast_scroll_thumb").assertExists()
+        composeRule.onNodeWithTag("track_menu_track_1").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("menu_share_track_1").assertExists().performClick()
+        composeRule.waitForIdle()
+        assertEquals("track_1", sharedId)
+    }
+
+    @Test
+    fun `library menu button and short left-edge flick open half-screen drawer`() {
+        val app = ApplicationProvider.getApplicationContext<MusicSpeedApplication>()
+        val viewModel = MainViewModel(app)
+
+        composeRule.setContent {
+            MusicSpeedTheme {
+                LibraryScreen(
+                    viewModel = viewModel,
+                    onOpenPlayer = {},
+                    onOpenSettings = {}
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("half_screen_drawer").assertDoesNotExist()
+        composeRule.onNodeWithTag("library_menu_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("half_screen_drawer").assertExists()
+
+        // Close drawer via scrim click, then test short rightward edge flick
+        composeRule.onNodeWithTag("drawer_scrim").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("half_screen_drawer").assertDoesNotExist()
+
+        composeRule.onNodeWithTag("drawer_left_edge_swipe_zone").performTouchInput {
+            swipe(
+                start = androidx.compose.ui.geometry.Offset(left + 4f, centerY),
+                end = androidx.compose.ui.geometry.Offset(right - 4f, centerY),
+                durationMillis = 60L
+            )
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("half_screen_drawer").assertExists()
+    }
+
+    @Test
+    fun `player open studio space has no waveform and does not seek on touch or drag`() {
+        val app = ApplicationProvider.getApplicationContext<MusicSpeedApplication>()
+        val viewModel = MainViewModel(app)
+
+        composeRule.setContent {
+            MusicSpeedTheme {
+                PlayerScreen(
+                    viewModel = viewModel,
+                    onMinimizeToLibrary = {}
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("waveform_bar_view").assertDoesNotExist()
+        composeRule.onNodeWithTag("player_open_studio_space").assertExists()
+        composeRule.onNodeWithTag("player_open_studio_space").performTouchInput {
+            click()
+            swipeLeft()
+            swipeRight()
+        }
+        composeRule.waitForIdle()
+        assertEquals(0L, viewModel.playerPositionMs.value)
     }
 }

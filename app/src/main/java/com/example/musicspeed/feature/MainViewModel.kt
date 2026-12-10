@@ -124,7 +124,6 @@ data class AiModelEntry(
 @Immutable
 data class StorageUsageBreakdown(
     val artworkCacheBytes: Long = 0L,
-    val waveformCacheBytes: Long = 0L,
     val tempFilesBytes: Long = 0L
 )
 
@@ -330,10 +329,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     val playingNextTrack: StateFlow<TrackEntity?> = combine(
-        playerState,
+        playerState
+            .map { Triple(it.currentTrack?.id, it.shuffleEnabled, it.playbackMode) }
+            .distinctUntilChanged(),
         queueItems,
         visibleTracks
-    ) { player, queue, tracks ->
+    ) { (currentId, shuffleEnabled, playbackMode), queue, tracks ->
         val visibleIds = tracks.map { it.id }.toSet()
         val orderedIds = if (queue.isNotEmpty()) {
             queue.map { it.trackId }.filter { it in visibleIds }
@@ -341,15 +342,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             tracks.map { it.id }
         }
         if (orderedIds.isEmpty()) return@combine null
-        val currentId = player.currentTrack?.id
-        val nextId = if (player.shuffleEnabled && orderedIds.size > 1) {
+        val nextId = if (shuffleEnabled && orderedIds.size > 1) {
             orderedIds.firstOrNull { it != currentId }
         } else {
             val idx = orderedIds.indexOf(currentId)
             when {
                 idx < 0 -> orderedIds.firstOrNull()
                 idx + 1 < orderedIds.size -> orderedIds[idx + 1]
-                player.playbackMode == PlaybackMode.REPEAT_ALL -> orderedIds.firstOrNull()?.takeIf { it != currentId }
+                playbackMode == PlaybackMode.REPEAT_ALL -> orderedIds.firstOrNull()?.takeIf { it != currentId }
                 else -> null
             }
         }
@@ -361,18 +361,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val mediaStoreObserver = MediaStoreObserver(
         context = app,
         scope = viewModelScope,
-        debounceMs = 850L,
+        debounceMs = 1500L,
         onMediaChanged = {
             if (hasAudioPermission() && settings.value.autoLibraryScanEnabled) {
-                scanDeviceMusic(silentIfUpToDate = true, forceFullCheck = true)
+                scanDeviceMusic(silentIfUpToDate = true, forceFullCheck = false)
             }
         }
     )
 
     init {
         autoScanIfPermissionGranted()
-        refreshAiModels()
-        refreshStorageUsage()
+        viewModelScope.launch {
+            delay(800L)
+            withContext(Dispatchers.IO) {
+                val waveformsDir = File(app.filesDir, "waveforms")
+                if (waveformsDir.exists()) {
+                    runCatching { waveformsDir.deleteRecursively() }
+                }
+            }
+        }
     }
 
     override fun onCleared() {
@@ -401,8 +408,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 return@launch
             }
             mediaStoreObserver.register()
-            // Defer slightly so first UI frame renders immediately before storage IO begins
-            delay(180L)
+            // Defer so first UI frames & initial compose layout settle cleanly before storage IO begins
+            delay(650L)
             val currentSig = repo.getMediaStoreVersionSignature()
             val savedSig = settingsRepo.lastMediaStoreVersionFlow.first()
             if (currentSig != null && currentSig == savedSig) {
@@ -656,18 +663,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun clearWaveformCache() {
-        viewModelScope.launch {
-            withContext(Dispatchers.IO) {
-                val dir = File(app.filesDir, "waveforms")
-                if (dir.exists()) {
-                    dir.listFiles()?.forEach { it.deleteRecursively() }
-                }
-            }
-            _statusMessage.value = "Waveform cache cleared"
-            refreshStorageUsage()
-        }
-    }
 
     fun clearTempFiles() {
         viewModelScope.launch {
@@ -1286,7 +1281,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         internal fun computeStorageUsage(context: Application): StorageUsageBreakdown {
             val thumbDir = File(context.cacheDir, "thumb_cache")
             val artBytes = dirBytes(thumbDir)
-            val waveformBytes = dirBytes(File(context.filesDir, "waveforms"))
 
             var tempBytes = 0L
             context.cacheDir.listFiles()?.forEach { child ->
@@ -1301,7 +1295,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             return StorageUsageBreakdown(
                 artworkCacheBytes = artBytes,
-                waveformCacheBytes = waveformBytes,
                 tempFilesBytes = tempBytes
             )
         }

@@ -31,6 +31,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
@@ -86,10 +87,6 @@ fun LibraryScreen(
     // Isolate currentTrackId so play/pause/loading state changes never recompose Library list tabs
     val currentTrackId by remember(viewModel) {
         viewModel.miniPlayerState.map { it.currentTrack?.id }.distinctUntilChanged()
-    }.collectAsStateWithLifecycle(initialValue = null)
-
-    val currentTrack by remember(viewModel) {
-        viewModel.miniPlayerState.map { it.currentTrack }.distinctUntilChanged()
     }.collectAsStateWithLifecycle(initialValue = null)
 
     val drawerMotion = remember { DrawerMotionState(initialOpen = false) }
@@ -337,7 +334,9 @@ fun LibraryScreen(
                 ) {
                     IconButton(
                         onClick = { openDrawerSmoothly() },
-                        modifier = Modifier.size(48.dp).testTag("library_menu_button")
+                        modifier = Modifier
+                            .size(width = 56.dp, height = 52.dp)
+                            .testTag("library_menu_button")
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Menu,
@@ -707,17 +706,19 @@ fun LibraryScreen(
             )
         }
 
-        // Responsive 36dp left-edge hot-zone when drawer is closed: captures rightward edge swipes
-        // cleanly ahead of HorizontalPager while letting taps & vertical scrolls pass through.
+        // Responsive 48dp left-edge hot-zone when drawer is closed (strictly below top bar & above mini-player):
+        // captures even a short/casual rightward flick ahead of HorizontalPager while letting taps & vertical scrolls pass through.
         if (!drawerMotion.isVisible) {
             Box(
                 modifier = Modifier
                     .align(Alignment.CenterStart)
-                    .padding(top = 58.dp, bottom = 70.dp)
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .padding(top = 62.dp, bottom = 72.dp)
                     .fillMaxHeight()
-                    .width(36.dp)
+                    .width(48.dp)
                     .pointerInput(Unit) {
-                        val touchSlop = viewConfiguration.touchSlop * 0.42f
+                        val touchSlop = viewConfiguration.touchSlop * 0.25f
                         val velocityTracker = VelocityTracker()
                         awaitEachGesture {
                             val down = awaitFirstDown(requireUnconsumed = false)
@@ -736,13 +737,15 @@ fun LibraryScreen(
                                 pointerId = change.id
 
                                 if (!change.pressed) {
+                                    val velX = velocityTracker.calculateVelocity().x
                                     if (locked) {
-                                        val velX = velocityTracker.calculateVelocity().x
-                                        if (drawerMotion.currentProgress() > 0.12f || velX > 260f) {
+                                        if (totalDx > 24f || drawerMotion.currentProgress() > 0.045f || velX > 120f) {
                                             openDrawerSmoothly(velX)
                                         } else {
                                             closeDrawerSmoothly(velX)
                                         }
+                                    } else if (totalDx > 20f && totalDx > abs(totalDy) * 1.1f) {
+                                        openDrawerSmoothly(velX.coerceAtLeast(300f))
                                     }
                                     break
                                 }
@@ -753,7 +756,7 @@ fun LibraryScreen(
 
                                 if (!locked) {
                                     if (abs(totalDx) > touchSlop || abs(totalDy) > touchSlop) {
-                                        if (totalDx > 0f && totalDx > abs(totalDy) * 0.9f) {
+                                        if (totalDx > 0f && totalDx > abs(totalDy) * 0.75f) {
                                             locked = true
                                             change.consume()
                                             velocityTracker.addPosition(change.uptimeMillis, change.position)
@@ -776,15 +779,18 @@ fun LibraryScreen(
 
         // Left-Side Full-Height Navigation Drawer overlay (mounted only when visible; animated in draw/layer phase)
         if (drawerMotion.isVisible) {
+            val drawerTrack by remember(viewModel) {
+                viewModel.miniPlayerState.map { it.currentTrack }.distinctUntilChanged()
+            }.collectAsStateWithLifecycle(initialValue = null)
             HalfScreenNavigationOverlay(
                 visible = true,
                 progressProvider = drawerMotion::currentProgress,
                 selectedSection = drawerSection,
-                miniPlayer = MiniPlayerState(currentTrack = currentTrack),
+                miniPlayer = MiniPlayerState(currentTrack = drawerTrack),
                 onDismiss = { closeDrawerSmoothly() },
                 onDragDelta = { dx -> drawerMotion.updateDragDelta(dx) },
                 onDragEnd = { velX ->
-                    if (velX < -340f || drawerMotion.currentProgress() < 0.72f) {
+                    if (velX < -220f || drawerMotion.currentProgress() < 0.84f) {
                         closeDrawerSmoothly(velX)
                     } else {
                         openDrawerSmoothly(velX)
@@ -918,6 +924,8 @@ fun LibraryScreen(
     }
 }
 
+private val TabIndicatorShape = RoundedCornerShape(3.dp)
+
 @Composable
 private fun LibraryTabStrip(
     pagerState: PagerState,
@@ -968,11 +976,15 @@ private fun LibraryTabStrip(
                 }
                 Box(
                     modifier = Modifier
-                        .width((32f * selectionFraction).dp)
+                        .width(32.dp)
                         .height(3.dp)
+                        .graphicsLayer {
+                            scaleX = selectionFraction
+                            alpha = selectionFraction
+                        }
                         .background(
-                            color = primaryColor.copy(alpha = selectionFraction),
-                            shape = RoundedCornerShape(3.dp)
+                            color = primaryColor,
+                            shape = TabIndicatorShape
                         )
                 )
             }
@@ -988,7 +1000,7 @@ private fun LibraryMiniPlayerSection(
     onDragPlayerOpenEnd: ((Boolean, Float) -> Unit)?
 ) {
     val miniPlayer by viewModel.miniPlayerState.collectAsStateWithLifecycle()
-    val positionMs by viewModel.playerPositionMs.collectAsStateWithLifecycle()
+    val positionState = viewModel.playerPositionMs.collectAsStateWithLifecycle()
     val dspPair by remember(viewModel) {
         viewModel.playerState
             .map { Triple(it.durationMs, it.dspState.tempoPercent, it.dspState.pitchSemitones) }
@@ -1025,7 +1037,7 @@ private fun LibraryMiniPlayerSection(
             onTogglePlay = viewModel.coordinator::togglePlayPause,
             onDragOpenDelta = onDragPlayerOpenDelta,
             onDragOpenEnd = onDragPlayerOpenEnd,
-            positionMs = positionMs,
+            positionMsProvider = { positionState.value },
             durationMs = dspPair.first,
             tempoPercent = dspPair.second,
             pitchSemitones = dspPair.third

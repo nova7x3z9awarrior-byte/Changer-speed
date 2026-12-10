@@ -25,6 +25,9 @@ interface TrackDao {
     @Query("SELECT * FROM tracks")
     suspend fun getAllTracksSnapshot(): List<TrackEntity>
 
+    @Query("SELECT COUNT(*) FROM tracks")
+    suspend fun getTrackCount(): Int
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertTracks(tracks: List<TrackEntity>)
 

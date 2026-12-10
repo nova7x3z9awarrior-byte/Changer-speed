@@ -15,8 +15,6 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import java.io.DataInputStream
-import java.io.DataOutputStream
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -40,6 +38,10 @@ class StreamingDecodeController {
 
     fun requestSeek(positionMs: Long) {
         pendingSeekMs.set(positionMs.coerceAtLeast(0L))
+        wakeChannel.trySend(Unit)
+    }
+
+    fun signalWake() {
         wakeChannel.trySend(Unit)
     }
 
@@ -193,6 +195,16 @@ object AudioDecoder {
     private const val PUSH_BATCH_FRAMES = 4_096
     private const val MAX_STALL_ITERATIONS = 450 // ~4.5s max codec stall before failing safely
 
+    internal fun computeBufferSleepMs(
+        bufferedAheadMs: Double,
+        lowWaterMs: Double,
+        tempoRatio: Double
+    ): Long {
+        val excessMs = (bufferedAheadMs - lowWaterMs).coerceAtLeast(0.0)
+        val safeTempo = tempoRatio.coerceAtLeast(1.0)
+        return (excessMs / safeTempo).toLong().coerceIn(100L, 500L)
+    }
+
     /**
      * Validates that the URI points to a readable, non-empty audio file and extracts format metadata.
      */
@@ -264,10 +276,15 @@ object AudioDecoder {
         onPushChunk: (pcmStereo: FloatArray, numFrames: Int) -> Unit,
         onInitialReady: () -> Unit,
         onSeekReset: (actualTargetFrame: Long) -> Unit,
-        onEofReached: () -> Unit
+        onEofReached: () -> Unit,
+        getBufferedAheadMs: (() -> Double)? = null,
+        getHighWaterMs: (() -> Double)? = null,
+        getTempoRatio: (() -> Double)? = null,
+        isPlaybackActive: (() -> Boolean)? = null
     ) = withContext(Dispatchers.IO) {
         val prevPriority = runCatching { android.os.Process.getThreadPriority(android.os.Process.myTid()) }.getOrNull()
         runCatching { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_AUDIO) }
+        var isBackgroundPriority = false
         val uri = Uri.parse(uriString)
         val extractor = MediaExtractor()
         var pfd: ParcelFileDescriptor? = null
@@ -325,6 +342,8 @@ object AudioDecoder {
             var inputDone = false
             var outputDone = false
             var initialReadyFired = false
+            var boostUntilNextFlush = false
+            var pausedForBuffer = false
             var totalDecodedTargetFrames = 0L
             var noProgressCount = 0
 
@@ -336,6 +355,13 @@ object AudioDecoder {
             var activeResampler: SincStereoResampler? =
                 if (srcSampleRate != targetSampleRate) SincStereoResampler(srcSampleRate, targetSampleRate) else null
 
+            fun demoteToBackgroundIfReady() {
+                if (initialReadyFired && !boostUntilNextFlush && !isBackgroundPriority) {
+                    runCatching { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND) }
+                    isBackgroundPriority = true
+                }
+            }
+
             fun flushStaging() {
                 if (stagingFrames > 0) {
                     onPushChunk(stagingStereo, stagingFrames)
@@ -345,6 +371,10 @@ object AudioDecoder {
                         initialReadyFired = true
                         onInitialReady()
                     }
+                    if (boostUntilNextFlush) {
+                        boostUntilNextFlush = false
+                    }
+                    demoteToBackgroundIfReady()
                 }
             }
 
@@ -368,6 +398,12 @@ object AudioDecoder {
                     // Handle pending seek instantaneously (mid-stream, while paused, or after EOF)
                     val seekMs = controller.pollSeekMs()
                     if (seekMs >= 0L) {
+                        if (isBackgroundPriority) {
+                            runCatching { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_AUDIO) }
+                            isBackgroundPriority = false
+                        }
+                        boostUntilNextFlush = true
+                        pausedForBuffer = false
                         val seekUs = seekMs * 1000L
                         extractor.seekTo(seekUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
                         runCatching { codec.flush() }
@@ -392,6 +428,8 @@ object AudioDecoder {
                             initialReadyFired = true
                             onInitialReady()
                         }
+                        boostUntilNextFlush = false
+                        demoteToBackgroundIfReady()
                         onEofReached()
 
                         // Zero-CPU suspension until a seek arrives or track job is cancelled
@@ -407,12 +445,33 @@ object AudioDecoder {
                         continue
                     }
 
-                    // Ring buffer lookahead pacing (>= 14s buffered): wake immediately if seek arrives
-                    if (initialReadyFired && shouldPauseProduction()) {
-                        withTimeoutOrNull(35L) {
-                            controller.awaitWakeSignal()
+                    // Ring buffer hysteresis pacing: avoid 35ms polling and sleep cleanly while paused
+                    if (initialReadyFired) {
+                        demoteToBackgroundIfReady()
+                        if (getBufferedAheadMs != null && getHighWaterMs != null) {
+                            val aheadMs = getBufferedAheadMs()
+                            val highWaterMs = getHighWaterMs()
+                            val lowWaterMs = highWaterMs * 0.45
+                            pausedForBuffer = if (pausedForBuffer) aheadMs > lowWaterMs else aheadMs > highWaterMs
+                            if (pausedForBuffer) {
+                                val playing = isPlaybackActive?.invoke() ?: true
+                                if (!playing) {
+                                    controller.awaitWakeSignal()
+                                } else {
+                                    val tempo = (getTempoRatio?.invoke() ?: 1.0).coerceAtLeast(1.0)
+                                    val sleepMs = computeBufferSleepMs(aheadMs, lowWaterMs, tempo)
+                                    withTimeoutOrNull(sleepMs) {
+                                        controller.awaitWakeSignal()
+                                    }
+                                }
+                                continue
+                            }
+                        } else if (shouldPauseProduction()) {
+                            withTimeoutOrNull(140L) {
+                                controller.awaitWakeSignal()
+                            }
+                            continue
                         }
-                        continue
                     }
 
                     var madeProgress = false
@@ -682,200 +741,5 @@ object AudioDecoder {
                 frames
             }
         }
-    }
-
-    /**
-     * Generates a true, song-specific ~96-bar waveform envelope in the background via sparse
-     * MediaExtractor seeking. Reads multiple frames per bar to bypass MP3/AAC flush padding
-     * and preserves genuine amplitude contrast across verses, drops, and intros.
-     */
-    suspend fun extractFastWaveformPeaks(
-        context: Context,
-        uriString: String,
-        targetBars: Int = 96
-    ): FloatArray = withContext(Dispatchers.IO) {
-        val prevPriority = runCatching { android.os.Process.getThreadPriority(android.os.Process.myTid()) }.getOrNull()
-        runCatching { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND) }
-        val uri = Uri.parse(uriString)
-        val extractor = MediaExtractor()
-        var pfd: ParcelFileDescriptor? = null
-        val peaks = FloatArray(targetBars) { 0.08f }
-
-        try {
-            pfd = openValidatedSource(context, uri, extractor)
-            var audioIdx = -1
-            var format: MediaFormat? = null
-            for (i in 0 until extractor.trackCount) {
-                val fmt = extractor.getTrackFormat(i)
-                val mime = fmt.getString(MediaFormat.KEY_MIME) ?: ""
-                if (mime.startsWith("audio/")) {
-                    audioIdx = i
-                    format = fmt
-                    break
-                }
-            }
-            if (audioIdx < 0 || format == null) return@withContext peaks
-            extractor.selectTrack(audioIdx)
-            val mime = format.getString(MediaFormat.KEY_MIME) ?: return@withContext peaks
-            val durationUs = if (format.containsKey(MediaFormat.KEY_DURATION)) {
-                format.getLong(MediaFormat.KEY_DURATION)
-            } else 0L
-            if (durationUs <= 0L) return@withContext peaks
-
-            var channels = if (format.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
-                format.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceIn(1, 8)
-            } else 2
-            var pcmEnc = if (format.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
-                format.getInteger(MediaFormat.KEY_PCM_ENCODING)
-            } else AudioFormat.ENCODING_PCM_16BIT
-
-            val codec = MediaCodec.createDecoderByType(mime)
-            codec.configure(format, null, null, 0)
-            codec.start()
-
-            val info = MediaCodec.BufferInfo()
-            var scratch = FloatArray(8192)
-            val rawBars = FloatArray(targetBars)
-            var trackMax = 0f
-
-            try {
-                for (bar in 0 until targetBars) {
-                    currentCoroutineContext().ensureActive()
-                    val tUs = ((bar + 0.5) / targetBars.toDouble() * durationUs).toLong()
-                    extractor.seekTo(tUs, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
-                    codec.flush()
-
-                    var barPeak = 0f
-                    var sumSq = 0.0
-                    var sampleCount = 0L
-                    var inputFramesFed = 0
-                    var outputBuffersRead = 0
-                    var attempts = 0
-                    while (attempts < 18 && outputBuffersRead < 4) {
-                        if (inputFramesFed < 4) {
-                            val inIdx = codec.dequeueInputBuffer(3500)
-                            if (inIdx >= 0) {
-                                val inBuf = codec.getInputBuffer(inIdx)
-                                val sz = if (inBuf != null) extractor.readSampleData(inBuf, 0) else -1
-                                if (sz >= 0) {
-                                    codec.queueInputBuffer(inIdx, 0, sz, extractor.sampleTime, 0)
-                                    extractor.advance()
-                                    inputFramesFed++
-                                } else {
-                                    codec.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
-                                    inputFramesFed = 4
-                                }
-                            }
-                        }
-
-                        val outIdx = codec.dequeueOutputBuffer(info, 3500)
-                        if (outIdx >= 0) {
-                            val outBuf = codec.getOutputBuffer(outIdx)
-                            if (outBuf != null && info.size > 0) {
-                                val framesNeeded = estimateStereoFrames(info.size, channels, pcmEnc)
-                                if (scratch.size < framesNeeded * 2) {
-                                    scratch = FloatArray(framesNeeded * 2)
-                                }
-                                val decoded = decodePcmBufferToStereoFloatInto(
-                                    outBuf, info.offset, info.size, channels, pcmEnc, scratch
-                                )
-                                for (i in 0 until decoded * 2) {
-                                    val v = scratch[i]
-                                    val a = abs(v)
-                                    if (a > barPeak) barPeak = a
-                                    sumSq += v * v
-                                    sampleCount++
-                                }
-                                // Count only non-empty buffers after codec warmup
-                                if (decoded > 0 && (barPeak > 0.001f || outputBuffersRead > 0)) {
-                                    outputBuffersRead++
-                                }
-                            }
-                            codec.releaseOutputBuffer(outIdx, false)
-                            if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) break
-                        } else if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
-                            val nf = codec.outputFormat
-                            if (nf.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) channels = nf.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceIn(1, 8)
-                            if (nf.containsKey(MediaFormat.KEY_PCM_ENCODING)) pcmEnc = nf.getInteger(MediaFormat.KEY_PCM_ENCODING)
-                        }
-                        attempts++
-                    }
-                    val rms = if (sampleCount > 0) kotlin.math.sqrt(sumSq / sampleCount).toFloat() else 0f
-                    val combined = (barPeak * 0.55f + rms * 1.15f).coerceIn(0f, 1.2f)
-                    rawBars[bar] = combined
-                    if (combined > trackMax) trackMax = combined
-                }
-            } finally {
-                runCatching { codec.stop() }
-                runCatching { codec.release() }
-            }
-
-            if (trackMax > 0.005f) {
-                val scale = if (trackMax < 0.85f) (0.94f / trackMax) else 1f
-                for (i in 0 until targetBars) {
-                    val v = rawBars[i] * scale
-                    peaks[i] = if (v <= 0.002f) 0.04f else v.coerceIn(0.05f, 1.0f)
-                }
-            }
-        } catch (ce: CancellationException) {
-            throw ce
-        } catch (e: Exception) {
-            Log.w(TAG, "Sparse waveform extraction fallback used: ${e.message}")
-        } finally {
-            runCatching { extractor.release() }
-            runCatching { pfd?.close() }
-            if (prevPriority != null) {
-                runCatching { android.os.Process.setThreadPriority(prevPriority) }
-            }
-        }
-        peaks
-    }
-
-    fun computeWaveformPeaks(pcmStereo: FloatArray, numFrames: Int, targetPeaks: Int = 96): FloatArray {
-        if (numFrames <= 0 || targetPeaks <= 0) return FloatArray(0)
-        val peaks = FloatArray(targetPeaks)
-        val framesPerBin = max(1.0, numFrames.toDouble() / targetPeaks.toDouble())
-        for (b in 0 until targetPeaks) {
-            val start = (b * framesPerBin).toInt().coerceIn(0, numFrames - 1)
-            val end = ((b + 1) * framesPerBin).toInt().coerceIn(start + 1, numFrames)
-            val step = max(1, (end - start) / 64)
-            var peak = 0f
-            var idx = start
-            while (idx < end) {
-                val amp = max(abs(pcmStereo[idx * 2]), abs(pcmStereo[idx * 2 + 1]))
-                if (amp > peak) peak = amp
-                idx += step
-            }
-            peaks[b] = peak.coerceIn(0.05f, 1f)
-        }
-        return peaks
-    }
-
-    private const val PEAKS_MAGIC = 0x57415632 // "WAV2"
-
-    fun savePeaksToFile(file: File, peaks: FloatArray) {
-        file.parentFile?.mkdirs()
-        DataOutputStream(file.outputStream().buffered()).use { out ->
-            out.writeInt(PEAKS_MAGIC)
-            out.writeInt(peaks.size)
-            for (p in peaks) out.writeFloat(p)
-        }
-    }
-
-    fun loadPeaksFromFile(file: File): FloatArray? {
-        if (!file.exists()) return null
-        return runCatching {
-            DataInputStream(file.inputStream().buffered()).use { inp ->
-                val magicOrCount = inp.readInt()
-                if (magicOrCount != PEAKS_MAGIC) {
-                    // Reject legacy v1 flat caches so real waveforms are recomputed seamlessly
-                    return null
-                }
-                val count = inp.readInt().coerceIn(0, 10000)
-                FloatArray(count) { inp.readFloat() }
-            }
-        }.onFailure { e ->
-            Log.w(TAG, "Failed reading cached waveform peaks: ${e.message}")
-        }.getOrNull()
     }
 }

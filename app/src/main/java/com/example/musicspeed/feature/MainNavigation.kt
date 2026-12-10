@@ -49,13 +49,24 @@ fun MusicSpeedAppShell(
     val playerExpandProgress = remember {
         Animatable(if (isPlayerVisible) 1f else 0f)
     }
+    var playerDragFraction by remember { mutableFloatStateOf(Float.NaN) }
+
+    fun currentPlayerProgress(): Float {
+        val override = playerDragFraction
+        return if (override.isNaN()) playerExpandProgress.value else override
+    }
 
     fun openPlayerSmoothly(velocityY: Float = 0f) {
+        val current = currentPlayerProgress().coerceIn(0f, 1f)
+        playerDragFraction = Float.NaN
         isPlayerVisible = true
         scope.launch {
             if (!animationsEnabled) {
                 playerExpandProgress.snapTo(1f)
                 return@launch
+            }
+            if (kotlin.math.abs(playerExpandProgress.value - current) > 0.0005f) {
+                playerExpandProgress.snapTo(current)
             }
             val initVel = (-velocityY / containerHeightPx.coerceAtLeast(600f)).coerceIn(-4f, 4f)
             playerExpandProgress.animateTo(
@@ -70,11 +81,16 @@ fun MusicSpeedAppShell(
     }
 
     fun closePlayerSmoothly(velocityY: Float = 0f) {
+        val current = currentPlayerProgress().coerceIn(0f, 1f)
+        playerDragFraction = Float.NaN
         scope.launch {
             if (!animationsEnabled) {
                 playerExpandProgress.snapTo(0f)
                 isPlayerVisible = false
                 return@launch
+            }
+            if (kotlin.math.abs(playerExpandProgress.value - current) > 0.0005f) {
+                playerExpandProgress.snapTo(current)
             }
             val initVel = (-velocityY / containerHeightPx.coerceAtLeast(600f)).coerceIn(-4f, 4f)
             playerExpandProgress.animateTo(
@@ -113,6 +129,7 @@ fun MusicSpeedAppShell(
                     viewModel = viewModel,
                     onOpenPlayer = { openPlayerSmoothly(0f) },
                     onOpenSettings = {
+                        playerDragFraction = Float.NaN
                         isPlayerVisible = false
                         scope.launch { playerExpandProgress.snapTo(0f) }
                         navController.navigate(RouteSettings) {
@@ -122,12 +139,11 @@ fun MusicSpeedAppShell(
                     onDragPlayerOpenDelta = { deltaUpY ->
                         if (containerHeightPx > 0f) {
                             isPlayerVisible = true
-                            val frac = ((-deltaUpY) / containerHeightPx).coerceIn(0f, 1f)
-                            scope.launch { playerExpandProgress.snapTo(frac) }
+                            playerDragFraction = ((-deltaUpY) / containerHeightPx).coerceIn(0f, 1f)
                         }
                     },
                     onDragPlayerOpenEnd = { shouldOpen, velY ->
-                        if (shouldOpen || playerExpandProgress.value > 0.16f) {
+                        if (shouldOpen || currentPlayerProgress() > 0.16f) {
                             openPlayerSmoothly(velY)
                         } else {
                             closePlayerSmoothly(velY)
@@ -194,12 +210,11 @@ fun MusicSpeedAppShell(
                 onMinimizeToLibrary = { closePlayerSmoothly(0f) },
                 onDragMinimizeDelta = { deltaDownY ->
                     if (containerHeightPx > 0f) {
-                        val frac = (1f - (deltaDownY / containerHeightPx)).coerceIn(0f, 1f)
-                        scope.launch { playerExpandProgress.snapTo(frac) }
+                        playerDragFraction = (1f - (deltaDownY / containerHeightPx)).coerceIn(0f, 1f)
                     }
                 },
                 onDragMinimizeEnd = { shouldMinimize, velY ->
-                    if (shouldMinimize || playerExpandProgress.value < 0.84f) {
+                    if (shouldMinimize || currentPlayerProgress() < 0.84f) {
                         closePlayerSmoothly(velY)
                     } else {
                         openPlayerSmoothly(velY)
@@ -208,7 +223,7 @@ fun MusicSpeedAppShell(
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer {
-                        val p = playerExpandProgress.value
+                        val p = currentPlayerProgress()
                         translationY = (1f - p) * size.height
                     }
             )
