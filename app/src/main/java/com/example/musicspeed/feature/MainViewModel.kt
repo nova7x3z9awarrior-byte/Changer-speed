@@ -12,6 +12,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.musicspeed.MusicSpeedApplication
+import com.example.musicspeed.core.ui.AlbumArtCache
 import com.example.musicspeed.data.datastore.AppSettings
 import com.example.musicspeed.data.local.entity.CustomReverbPresetEntity
 import com.example.musicspeed.data.local.entity.PlaylistEntity
@@ -19,10 +20,15 @@ import com.example.musicspeed.data.local.entity.QueueItemEntity
 import com.example.musicspeed.data.local.entity.TrackEntity
 import com.example.musicspeed.data.repository.MediaStoreObserver
 import com.example.musicspeed.data.repository.TrackTechnicalDetails
+import com.example.musicspeed.domain.model.AccentColorOption
+import com.example.musicspeed.domain.model.AiProcessingMode
 import com.example.musicspeed.domain.model.AppThemeMode
+import com.example.musicspeed.domain.model.AudioBufferSize
+import com.example.musicspeed.domain.model.AudioLatencyMode
 import com.example.musicspeed.domain.model.AudioProcessingState
 import com.example.musicspeed.domain.model.AudioQualityMode
 import com.example.musicspeed.domain.model.BuiltInReverbPreset
+import com.example.musicspeed.domain.model.FontSizeScale
 import com.example.musicspeed.domain.model.PlaybackMode
 import com.example.musicspeed.domain.model.ReverbParameters
 import com.example.musicspeed.domain.model.SortOrder
@@ -37,6 +43,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
 import kotlin.math.abs
 import kotlin.math.round
 
@@ -90,6 +98,36 @@ data class ExportUiState(
     val errorMessage: String? = null
 )
 
+@Immutable
+data class FolderFilterItem(
+    val folderPath: String,
+    val folderName: String,
+    val trackCount: Int,
+    val isIncluded: Boolean,
+    val isExcluded: Boolean
+)
+
+@Immutable
+data class DuplicateTrackGroup(
+    val key: String,
+    val displayTitle: String,
+    val tracks: List<TrackEntity>
+)
+
+@Immutable
+data class AiModelEntry(
+    val name: String,
+    val filePath: String,
+    val sizeBytes: Long
+)
+
+@Immutable
+data class StorageUsageBreakdown(
+    val artworkCacheBytes: Long = 0L,
+    val waveformCacheBytes: Long = 0L,
+    val tempFilesBytes: Long = 0L
+)
+
 class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as MusicSpeedApplication
     private val repo = app.musicRepository
@@ -127,6 +165,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val exportState: StateFlow<ExportUiState?> = _exportState.asStateFlow()
     private var exportJob: Job? = null
 
+    private val _aiModels = MutableStateFlow<List<AiModelEntry>>(emptyList())
+    val aiModels: StateFlow<List<AiModelEntry>> = _aiModels.asStateFlow()
+
+    private val _storageUsage = MutableStateFlow(StorageUsageBreakdown())
+    val storageUsage: StateFlow<StorageUsageBreakdown> = _storageUsage.asStateFlow()
+
+    val isNnapiSupported: Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+
     val allTracks: StateFlow<List<TrackEntity>> = repo.allTracks
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
@@ -146,11 +192,48 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     val visibleTracks: StateFlow<List<TrackEntity>> = combine(
         allTracks,
-        hiddenTrackIds
-    ) { tracks, hidden ->
-        if (hidden.isEmpty()) tracks else tracks.filterNot { it.id in hidden }
+        hiddenTrackIds,
+        settings.map { it.includedFolderPaths to it.excludedFolderPaths }.distinctUntilChanged()
+    ) { tracks, hidden, (included, excluded) ->
+        val unhidden = if (hidden.isEmpty()) tracks else tracks.filterNot { it.id in hidden }
+        filterTracksByFolders(unhidden, included, excluded)
     }.flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val folderFilterOptions: StateFlow<List<FolderFilterItem>> = combine(
+        allTracks,
+        settings.map { it.includedFolderPaths to it.excludedFolderPaths }.distinctUntilChanged()
+    ) { tracks, (included, excluded) ->
+        val grouped = tracks.groupBy { folderKeyForTrack(it) }
+        val allKeys = (grouped.keys + included + excluded).distinct()
+        allKeys.map { key ->
+            val list = grouped[key].orEmpty()
+            val label = list.firstOrNull()?.folderName?.ifBlank { key }
+                ?: key.substringAfterLast('/').ifBlank { key }
+            FolderFilterItem(
+                folderPath = key,
+                folderName = label,
+                trackCount = list.size,
+                isIncluded = key in included,
+                isExcluded = key in excluded
+            )
+        }.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.folderName })
+    }.flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val duplicateGroups: StateFlow<List<DuplicateTrackGroup>> = combine(
+        allTracks,
+        hiddenTrackIds
+    ) { tracks, hidden ->
+        val active = if (hidden.isEmpty()) tracks else tracks.filterNot { it.id in hidden }
+        findDuplicateGroups(active)
+    }.flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val resolvedAutoQualityMode: StateFlow<AudioQualityMode> = settings
+        .map { coordinator.resolveEffectiveQualityMode(it) }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), AudioQualityMode.BALANCED)
 
     val hiddenTracks: StateFlow<List<TrackEntity>> = combine(
         allTracks,
@@ -280,7 +363,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         scope = viewModelScope,
         debounceMs = 850L,
         onMediaChanged = {
-            if (hasAudioPermission()) {
+            if (hasAudioPermission() && settings.value.autoLibraryScanEnabled) {
                 scanDeviceMusic(silentIfUpToDate = true, forceFullCheck = true)
             }
         }
@@ -288,6 +371,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         autoScanIfPermissionGranted()
+        refreshAiModels()
+        refreshStorageUsage()
     }
 
     override fun onCleared() {
@@ -307,10 +392,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun autoScanIfPermissionGranted() {
         if (!hasAudioPermission()) return
-        mediaStoreObserver.register()
         if (didAutoScan) return
         didAutoScan = true
         viewModelScope.launch {
+            val currentSettings = settingsRepo.settingsFlow.first()
+            if (!currentSettings.autoLibraryScanEnabled) {
+                mediaStoreObserver.unregister()
+                return@launch
+            }
+            mediaStoreObserver.register()
             // Defer slightly so first UI frame renders immediately before storage IO begins
             delay(180L)
             val currentSig = repo.getMediaStoreVersionSignature()
@@ -385,6 +475,253 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun setAccentColor(option: AccentColorOption) {
+        viewModelScope.launch {
+            settingsRepo.updateSettings { it.copy(accentColor = option) }
+        }
+    }
+
+    fun setAmoledBlackMode(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepo.updateSettings { it.copy(amoledBlackMode = enabled) }
+        }
+    }
+
+    fun setFontSizeScale(scale: FontSizeScale) {
+        viewModelScope.launch {
+            settingsRepo.updateSettings { it.copy(fontSizeScale = scale) }
+        }
+    }
+
+    fun setUiAnimationsEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepo.updateSettings { it.copy(uiAnimationsEnabled = enabled) }
+        }
+    }
+
+    fun setSliderBarThicknessDp(thicknessDp: Float) {
+        val clamped = when {
+            thicknessDp <= 3.5f -> 3f
+            thicknessDp >= 6.5f -> 7f
+            else -> 5f
+        }
+        viewModelScope.launch {
+            settingsRepo.updateSettings { it.copy(sliderBarThicknessDp = clamped) }
+        }
+    }
+
+    fun setAudioLatencyMode(mode: AudioLatencyMode) {
+        viewModelScope.launch {
+            settingsRepo.updateSettings { it.copy(audioLatencyMode = mode) }
+        }
+    }
+
+    fun setAudioBufferSize(size: AudioBufferSize) {
+        viewModelScope.launch {
+            settingsRepo.updateSettings { it.copy(audioBufferSize = size) }
+        }
+    }
+
+    fun setAutoAudioQuality(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepo.updateSettings { it.copy(autoAudioQuality = enabled) }
+        }
+    }
+
+    fun setAutoLibraryScanEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepo.updateSettings { it.copy(autoLibraryScanEnabled = enabled) }
+            if (enabled && hasAudioPermission()) {
+                mediaStoreObserver.register()
+            } else {
+                mediaStoreObserver.unregister()
+            }
+        }
+    }
+
+    fun toggleIncludedFolder(folderPath: String) {
+        viewModelScope.launch {
+            settingsRepo.updateSettings { s ->
+                val nextInc = if (folderPath in s.includedFolderPaths) {
+                    s.includedFolderPaths - folderPath
+                } else {
+                    s.includedFolderPaths + folderPath
+                }
+                val nextExc = s.excludedFolderPaths - folderPath
+                s.copy(includedFolderPaths = nextInc, excludedFolderPaths = nextExc)
+            }
+        }
+    }
+
+    fun toggleExcludedFolder(folderPath: String) {
+        viewModelScope.launch {
+            settingsRepo.updateSettings { s ->
+                val nextExc = if (folderPath in s.excludedFolderPaths) {
+                    s.excludedFolderPaths - folderPath
+                } else {
+                    s.excludedFolderPaths + folderPath
+                }
+                val nextInc = s.includedFolderPaths - folderPath
+                s.copy(includedFolderPaths = nextInc, excludedFolderPaths = nextExc)
+            }
+        }
+    }
+
+    fun clearIncludedFolders() {
+        viewModelScope.launch {
+            settingsRepo.updateSettings { it.copy(includedFolderPaths = emptySet()) }
+        }
+    }
+
+    fun clearExcludedFolders() {
+        viewModelScope.launch {
+            settingsRepo.updateSettings { it.copy(excludedFolderPaths = emptySet()) }
+        }
+    }
+
+    fun setAiProcessingMode(mode: AiProcessingMode) {
+        if (mode == AiProcessingMode.NNAPI && !isNnapiSupported) {
+            _statusMessage.value = "NNAPI acceleration requires Android 9 (API 28) or higher"
+            return
+        }
+        viewModelScope.launch {
+            settingsRepo.updateSettings { it.copy(aiProcessingMode = mode) }
+        }
+    }
+
+    fun setAiLowMemoryMode(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepo.updateSettings { it.copy(aiLowMemoryMode = enabled) }
+        }
+    }
+
+    fun refreshAiModels() {
+        viewModelScope.launch {
+            val models = withContext(Dispatchers.IO) {
+                val dir = File(app.filesDir, "ai_models")
+                if (!dir.exists() || !dir.isDirectory) {
+                    emptyList()
+                } else {
+                    dir.walkTopDown()
+                        .filter { it.isFile && it.length() > 0L }
+                        .map {
+                            AiModelEntry(
+                                name = it.name,
+                                filePath = it.absolutePath,
+                                sizeBytes = it.length()
+                            )
+                        }
+                        .sortedBy { it.name.lowercase() }
+                        .toList()
+                }
+            }
+            _aiModels.value = models
+        }
+    }
+
+    fun deleteAiModel(entry: AiModelEntry) {
+        viewModelScope.launch {
+            val deleted = withContext(Dispatchers.IO) {
+                val modelsRoot = File(app.filesDir, "ai_models").canonicalFile
+                val target = File(entry.filePath).canonicalFile
+                if (target.path.startsWith(modelsRoot.path) && target.exists()) {
+                    target.delete()
+                } else false
+            }
+            if (deleted) {
+                _statusMessage.value = "Deleted AI model \"${entry.name}\""
+            } else {
+                _statusMessage.value = "Unable to delete AI model"
+            }
+            refreshAiModels()
+            refreshStorageUsage()
+        }
+    }
+
+    fun refreshStorageUsage() {
+        viewModelScope.launch {
+            _storageUsage.value = withContext(Dispatchers.IO) {
+                computeStorageUsage(app)
+            }
+        }
+    }
+
+    fun clearArtworkCache() {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                AlbumArtCache.clearCache(app)
+            }
+            _statusMessage.value = "Artwork cache cleared"
+            refreshStorageUsage()
+        }
+    }
+
+    fun clearWaveformCache() {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                val dir = File(app.filesDir, "waveforms")
+                if (dir.exists()) {
+                    dir.listFiles()?.forEach { it.deleteRecursively() }
+                }
+            }
+            _statusMessage.value = "Waveform cache cleared"
+            refreshStorageUsage()
+        }
+    }
+
+    fun clearTempFiles() {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                deleteTempFilesOnly(app)
+            }
+            _statusMessage.value = "Temporary files cleared"
+            refreshStorageUsage()
+        }
+    }
+
+    fun exportSettingsToUri(uri: Uri) {
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                runCatching {
+                    val payload = settingsRepo.exportSettingsJson()
+                    app.contentResolver.openOutputStream(uri)?.use { out ->
+                        out.write(payload.toByteArray(Charsets.UTF_8))
+                        out.flush()
+                    } ?: error("Unable to open backup destination")
+                }
+            }
+            _statusMessage.value = res.fold(
+                onSuccess = { "Settings backup exported" },
+                onFailure = { "Export failed: ${it.message ?: "Unable to write file"}" }
+            )
+        }
+    }
+
+    fun importSettingsFromUri(uri: Uri) {
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                runCatching {
+                    val bytes = app.contentResolver.openInputStream(uri)?.use { input ->
+                        val limited = input.readNBytes(2 * 1024 * 1024)
+                        limited
+                    } ?: error("Unable to open selected backup file")
+                    val raw = bytes.toString(Charsets.UTF_8)
+                    settingsRepo.importSettingsJson(raw).getOrThrow()
+                }
+            }
+            res.onSuccess { restored ->
+                if (restored.autoLibraryScanEnabled && hasAudioPermission()) {
+                    mediaStoreObserver.register()
+                } else {
+                    mediaStoreObserver.unregister()
+                }
+                _statusMessage.value = "Settings restored"
+            }.onFailure {
+                _statusMessage.value = "Restore failed: ${it.message ?: "Invalid backup file"}"
+            }
+        }
+    }
+
     fun buildShareIntent(track: TrackEntity): Intent? {
         val shareUri = repo.getShareableUri(track) ?: return null
         val mime = when (track.format.uppercase()) {
@@ -424,7 +761,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     context = app,
                     track = track,
                     dspState = st.dspState,
-                    qualityMode = curSettings.audioQualityMode,
+                    qualityMode = coordinator.resolveEffectiveQualityMode(curSettings),
                     limiterEnabled = curSettings.limiterEnabled,
                     normalizationEnabled = curSettings.loudnessNormalizationEnabled,
                     outputFileBaseName = suggested,
@@ -878,6 +1215,123 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             SortOrder.TITLE_DESC -> tracks.sortedWith(TITLE_DESC_COMPARATOR)
             SortOrder.MODIFIED_NEWEST -> tracks.sortedByDescending { it.lastModifiedMs }
             SortOrder.MODIFIED_OLDEST -> tracks.sortedBy { it.lastModifiedMs }
+        }
+
+        fun folderKeyForTrack(track: TrackEntity): String =
+            track.folderPath.ifBlank { track.folderName.ifBlank { "Internal Audio" } }
+
+        fun filterTracksByFolders(
+            tracks: List<TrackEntity>,
+            includedFolders: Set<String>,
+            excludedFolders: Set<String>
+        ): List<TrackEntity> {
+            if (includedFolders.isEmpty() && excludedFolders.isEmpty()) return tracks
+            return tracks.filter { track ->
+                val key = folderKeyForTrack(track)
+                if (includedFolders.isNotEmpty() && key !in includedFolders) return@filter false
+                key !in excludedFolders
+            }
+        }
+
+        fun findDuplicateGroups(tracks: List<TrackEntity>): List<DuplicateTrackGroup> {
+            if (tracks.size < 2) return emptyList()
+            val normTitleRegex = Regex("\\s*(\\([0-9]+\\)|[-_ ]+copy)$", RegexOption.IGNORE_CASE)
+            val spaceRegex = Regex("\\s+")
+            fun normalizeTitle(t: String): String =
+                t.trim().lowercase()
+                    .replace(normTitleRegex, "")
+                    .replace(spaceRegex, " ")
+                    .trim()
+                    .ifBlank { t.trim().lowercase() }
+
+            val buckets = LinkedHashMap<String, MutableList<TrackEntity>>()
+            for (track in tracks) {
+                val key = normalizeTitle(track.title)
+                buckets.getOrPut(key) { mutableListOf() }.add(track)
+            }
+
+            val result = mutableListOf<DuplicateTrackGroup>()
+            for ((normTitle, group) in buckets) {
+                if (group.size < 2) continue
+                val remaining = group.sortedBy { it.durationMs }.toMutableList()
+                var clusterIdx = 0
+                while (remaining.isNotEmpty()) {
+                    val anchor = remaining.removeAt(0)
+                    val cluster = mutableListOf(anchor)
+                    val it = remaining.iterator()
+                    while (it.hasNext()) {
+                        val candidate = it.next()
+                        val durDiff = abs(candidate.durationMs - anchor.durationMs)
+                        val sameBytes = anchor.sizeBytes > 0L && candidate.sizeBytes == anchor.sizeBytes
+                        if (durDiff <= 1500L || (sameBytes && durDiff <= 3000L)) {
+                            cluster.add(candidate)
+                            it.remove()
+                        }
+                    }
+                    if (cluster.size > 1) {
+                        result.add(
+                            DuplicateTrackGroup(
+                                key = "${normTitle}_$clusterIdx",
+                                displayTitle = anchor.title,
+                                tracks = cluster
+                            )
+                        )
+                        clusterIdx++
+                    }
+                }
+            }
+            return result.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.displayTitle })
+        }
+
+        internal fun computeStorageUsage(context: Application): StorageUsageBreakdown {
+            val thumbDir = File(context.cacheDir, "thumb_cache")
+            val artBytes = dirBytes(thumbDir)
+            val waveformBytes = dirBytes(File(context.filesDir, "waveforms"))
+
+            var tempBytes = 0L
+            context.cacheDir.listFiles()?.forEach { child ->
+                if (child.name != "thumb_cache") {
+                    tempBytes += fileOrDirBytes(child)
+                }
+            }
+            context.filesDir.listFiles()?.forEach { child ->
+                if (isTempStorageFile(child)) {
+                    tempBytes += fileOrDirBytes(child)
+                }
+            }
+            return StorageUsageBreakdown(
+                artworkCacheBytes = artBytes,
+                waveformCacheBytes = waveformBytes,
+                tempFilesBytes = tempBytes
+            )
+        }
+
+        internal fun deleteTempFilesOnly(context: Application) {
+            context.cacheDir.listFiles()?.forEach { child ->
+                if (child.name != "thumb_cache") {
+                    child.deleteRecursively()
+                }
+            }
+            context.filesDir.listFiles()?.forEach { child ->
+                if (isTempStorageFile(child)) {
+                    child.deleteRecursively()
+                }
+            }
+        }
+
+        private fun isTempStorageFile(file: File): Boolean {
+            val n = file.name.lowercase()
+            return n.endsWith(".tmp") || n.startsWith("tmp_") || n.startsWith("export_tmp") || n == "temp"
+        }
+
+        private fun dirBytes(dir: File): Long {
+            if (!dir.exists()) return 0L
+            return dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+        }
+
+        private fun fileOrDirBytes(file: File): Long {
+            if (!file.exists()) return 0L
+            return if (file.isDirectory) dirBytes(file) else file.length()
         }
     }
 }

@@ -227,4 +227,33 @@ class MusicSpeedUnitTest {
         assertTrue(entry.decodeLookaheadMaxMs < high.decodeLookaheadMaxMs)
         assertTrue(entry.artDecodeParallelism >= 2)
     }
+
+    @Test
+    fun `folder include and exclude filtering plus duplicate detection work accurately`() {
+        val tracks = listOf(
+            TrackEntity("1", "u1", "Midnight Echo", "Artist", "Alb", 180_000, "MP3", 4_000_000, folderPath = "Music/Chill", folderName = "Chill"),
+            TrackEntity("2", "u2", "Midnight Echo (1)", "Artist", "Alb", 180_400, "MP3", 4_000_000, folderPath = "Download", folderName = "Download"),
+            TrackEntity("3", "u3", "Track 1", "Artist", "Alb", 180_000, "MP3", 4_000_000, folderPath = "Music/Chill", folderName = "Chill"),
+            TrackEntity("4", "u4", "Track 2", "Artist", "Alb", 180_000, "MP3", 4_000_000, folderPath = "Music/Chill", folderName = "Chill")
+        )
+
+        val filtered = MainViewModel.filterTracksByFolders(
+            tracks = tracks,
+            includedFolders = setOf("Music/Chill"),
+            excludedFolders = emptySet()
+        )
+        assertEquals(listOf("1", "3", "4"), filtered.map { it.id })
+
+        val excluded = MainViewModel.filterTracksByFolders(
+            tracks = tracks,
+            includedFolders = emptySet(),
+            excludedFolders = setOf("Download")
+        )
+        assertEquals(listOf("1", "3", "4"), excluded.map { it.id })
+
+        val dupes = MainViewModel.findDuplicateGroups(tracks)
+        assertEquals(1, dupes.size)
+        assertEquals(setOf("1", "2"), dupes.first().tracks.map { it.id }.toSet())
+    }
 }
+

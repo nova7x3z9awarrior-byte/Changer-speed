@@ -65,6 +65,7 @@ public:
         bool limiterEnabled,
         bool normalizationEnabled = true
     );
+    void setAudioBufferConfig(int latencyMode, int bufferSizeFrames);
 
     // Pull processed block (also usable by Kotlin AudioTrack fallback if Oboe fails)
     int renderAudioBlock(float* outStereo, int numFrames);
@@ -95,6 +96,8 @@ private:
     std::atomic<double> cachedLatencyMs_{0.0};
     std::atomic<int64_t> cachedXRuns_{0};
     std::atomic<bool> streamDisconnected_{false};
+    std::atomic<int> latencyMode_{1}; // 0 = Low, 1 = Balanced, 2 = Stable
+    std::atomic<int> configuredBufferFrames_{0}; // 0 = Auto
 
     mutable std::mutex dataMutex_;
     std::vector<float> ringBuf_;

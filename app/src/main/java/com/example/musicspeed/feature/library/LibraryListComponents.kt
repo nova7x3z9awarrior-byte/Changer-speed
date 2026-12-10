@@ -30,12 +30,17 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.musicspeed.core.ui.PlaylistCollageArtwork
 import com.example.musicspeed.core.ui.TrackArtworkBox
+import com.example.musicspeed.core.util.FormatUtils
 import com.example.musicspeed.data.local.entity.PlaylistEntity
 import com.example.musicspeed.data.local.entity.TrackEntity
 import com.example.musicspeed.feature.FolderGroup
 import com.example.musicspeed.feature.MediaGroup
 import com.example.musicspeed.feature.PlaylistUiModel
 import com.example.musicspeed.playback.MiniPlayerState
+import com.example.ui.theme.ChakraPetchFontFamily
+import com.example.ui.theme.LocalStudioThemeExtras
+import java.util.Locale
+import kotlin.math.abs
 
 @Composable
 fun TrackListBody(
@@ -152,13 +157,21 @@ fun TrackRowItem(
     onRemoveFromPlaylist: ((TrackEntity) -> Unit)? = null
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
+    val extras = LocalStudioThemeExtras.current
+    val artistLabel = track.artist.ifBlank { "<unknown artist>" }
+    val subText = if (track.durationMs > 0L) {
+        "$artistLabel • ${FormatUtils.formatTimeMs(track.durationMs)}"
+    } else {
+        artistLabel
+    }
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .defaultMinSize(minHeight = 72.dp)
+            .defaultMinSize(minHeight = 68.dp)
+            .background(if (isActive) extras.accentTint.copy(alpha = 0.42f) else MaterialTheme.colorScheme.background)
             .clickable { onClick(track) }
-            .padding(start = 14.dp, end = 6.dp, top = 10.dp, bottom = 10.dp)
+            .padding(start = 16.dp, end = 6.dp, top = 10.dp, bottom = 10.dp)
             .testTag("track_row_${track.id}"),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -166,8 +179,8 @@ fun TrackRowItem(
             uriString = track.uriString,
             albumId = track.albumId,
             lastModifiedMs = track.lastModifiedMs,
-            size = 50.dp,
-            cornerRadius = 4.dp,
+            size = 44.dp,
+            cornerRadius = 10.dp,
             isActive = isActive
         )
 
@@ -179,14 +192,19 @@ fun TrackRowItem(
         ) {
             Text(
                 text = track.title,
-                style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.5.sp, fontWeight = FontWeight.Normal),
+                style = MaterialTheme.typography.titleMedium.copy(
+                    fontSize = (14.5f * extras.fontSizeScale).sp,
+                    fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Medium
+                ),
                 color = if (isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onBackground,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
             Text(
-                text = track.artist.ifBlank { "<unknown artist>" },
-                style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
+                text = subText,
+                style = MaterialTheme.typography.bodySmall.copy(
+                    fontSize = (12.5f * extras.fontSizeScale).sp
+                ),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
@@ -322,6 +340,7 @@ fun PlaylistsTabBody(
     onDeletePlaylist: (PlaylistEntity) -> Unit,
     listState: LazyListState = rememberLazyListState()
 ) {
+    val extras = LocalStudioThemeExtras.current
     LazyColumn(
         state = listState,
         modifier = Modifier
@@ -334,23 +353,26 @@ fun PlaylistsTabBody(
                     .fillMaxWidth()
                     .defaultMinSize(minHeight = 68.dp)
                     .clickable(onClick = onCreateNewPlaylist)
-                    .padding(horizontal = 14.dp, vertical = 10.dp)
+                    .padding(horizontal = 16.dp, vertical = 10.dp)
                     .testTag("create_new_playlist_row"),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .size(50.dp)
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(MaterialTheme.colorScheme.primaryContainer)
+                        .size(44.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(extras.accentTint)
                 ) {
                     Icon(Icons.Rounded.Add, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                 }
                 Column(modifier = Modifier.weight(1f).padding(start = 14.dp)) {
                     Text(
                         text = "Create New Playlist",
-                        style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.5.sp),
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontFamily = ChakraPetchFontFamily,
+                            fontSize = (15f * extras.fontSizeScale).sp
+                        ),
                         color = MaterialTheme.colorScheme.primary
                     )
                     Text(
@@ -360,28 +382,28 @@ fun PlaylistsTabBody(
                     )
                 }
             }
-            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.6f), thickness = 0.7.dp)
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.7f), thickness = 0.7.dp)
         }
 
         item(key = "favorites_pinned", contentType = "favorites") {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .defaultMinSize(minHeight = 72.dp)
+                    .defaultMinSize(minHeight = 68.dp)
                     .clickable(onClick = onOpenFavorites)
-                    .padding(horizontal = 14.dp, vertical = 10.dp)
+                    .padding(horizontal = 16.dp, vertical = 10.dp)
                     .testTag("favorites_playlist_row"),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .size(50.dp)
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                        .size(44.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(extras.iconTileBg)
                 ) {
                     if (favoriteTracks.isNotEmpty()) {
-                        PlaylistCollageArtwork(tracks = favoriteTracks, size = 50.dp)
+                        PlaylistCollageArtwork(tracks = favoriteTracks, size = 44.dp, cornerRadius = 10.dp)
                     } else {
                         Icon(Icons.Rounded.Favorite, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                     }
@@ -389,7 +411,7 @@ fun PlaylistsTabBody(
                 Column(modifier = Modifier.weight(1f).padding(start = 14.dp)) {
                     Text(
                         text = "Favorites",
-                        style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.5.sp),
+                        style = MaterialTheme.typography.titleMedium.copy(fontSize = (14.5f * extras.fontSizeScale).sp),
                         color = MaterialTheme.colorScheme.onBackground
                     )
                     Text(
@@ -399,7 +421,7 @@ fun PlaylistsTabBody(
                     )
                 }
             }
-            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.6f), thickness = 0.7.dp)
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.7f), thickness = 0.7.dp)
         }
 
         items(
@@ -411,13 +433,13 @@ fun PlaylistsTabBody(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .defaultMinSize(minHeight = 72.dp)
+                    .defaultMinSize(minHeight = 68.dp)
                     .clickable { onOpenPlaylist(model) }
-                    .padding(start = 14.dp, end = 6.dp, top = 10.dp, bottom = 10.dp)
+                    .padding(start = 16.dp, end = 6.dp, top = 10.dp, bottom = 10.dp)
                     .testTag("playlist_row_${model.playlist.playlistId}"),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                PlaylistCollageArtwork(tracks = model.tracks, size = 50.dp)
+                PlaylistCollageArtwork(tracks = model.tracks, size = 44.dp, cornerRadius = 10.dp)
                 Column(modifier = Modifier.weight(1f).padding(horizontal = 14.dp)) {
                     Text(
                         text = model.playlist.name,
@@ -510,6 +532,7 @@ fun FolderListBody(
             }
         } else {
             Box(modifier = Modifier.fillMaxSize()) {
+                val extras = LocalStudioThemeExtras.current
                 LazyColumn(
                     state = listState,
                     modifier = Modifier.fillMaxSize().testTag("folders_list")
@@ -518,23 +541,23 @@ fun FolderListBody(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .defaultMinSize(minHeight = 72.dp)
+                                .defaultMinSize(minHeight = 68.dp)
                                 .clickable { onSelectFolder(folder) }
-                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                                .padding(horizontal = 16.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Box(
                                 contentAlignment = Alignment.Center,
                                 modifier = Modifier
-                                    .size(50.dp)
-                                    .clip(RoundedCornerShape(4.dp))
-                                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                                    .size(44.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(extras.iconTileBg)
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.Folder,
                                     contentDescription = null,
                                     tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(26.dp)
+                                    modifier = Modifier.size(22.dp)
                                 )
                             }
                             Column(
@@ -543,7 +566,7 @@ fun FolderListBody(
                             ) {
                                 Text(
                                     text = folder.folderName,
-                                    style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.5.sp),
+                                    style = MaterialTheme.typography.titleMedium.copy(fontSize = (14.5f * extras.fontSizeScale).sp),
                                     color = MaterialTheme.colorScheme.onBackground,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
@@ -557,7 +580,7 @@ fun FolderListBody(
                                 )
                             }
                         }
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.6f), thickness = 0.7.dp)
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.7f), thickness = 0.7.dp)
                     }
                 }
                 LazyListFastScrollbar(
@@ -579,6 +602,7 @@ fun GroupListBody(
     onImport: () -> Unit,
     listState: LazyListState = rememberLazyListState()
 ) {
+    val extras = LocalStudioThemeExtras.current
     if (groups.isEmpty()) {
         Column(
             modifier = Modifier.fillMaxSize().padding(32.dp),
@@ -602,17 +626,17 @@ fun GroupListBody(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .defaultMinSize(minHeight = 72.dp)
+                        .defaultMinSize(minHeight = 68.dp)
                         .clickable { onSelectGroup(group) }
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     TrackArtworkBox(
                         uriString = rep?.uriString,
                         albumId = rep?.albumId ?: 0L,
                         lastModifiedMs = rep?.lastModifiedMs ?: 0L,
-                        size = 50.dp,
-                        cornerRadius = 4.dp,
+                        size = 44.dp,
+                        cornerRadius = 10.dp,
                         fallbackIcon = if (isAlbum) Icons.Rounded.Album else Icons.Rounded.Person
                     )
                     Column(
@@ -621,19 +645,22 @@ fun GroupListBody(
                     ) {
                         Text(
                             text = group.name,
-                            style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.5.sp, fontWeight = FontWeight.Normal),
+                            style = MaterialTheme.typography.titleMedium.copy(
+                                fontSize = (14.5f * extras.fontSizeScale).sp,
+                                fontWeight = FontWeight.Medium
+                            ),
                             color = MaterialTheme.colorScheme.onBackground,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
                             text = "${group.tracks.size} song(s)",
-                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
+                            style = MaterialTheme.typography.bodySmall.copy(fontSize = (12.5f * extras.fontSizeScale).sp),
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
-                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.6f), thickness = 0.7.dp)
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.7f), thickness = 0.7.dp)
             }
         }
         LazyListFastScrollbar(
@@ -723,13 +750,23 @@ fun MiniPlayerStrip(
     onOpenPlayer: () -> Unit,
     onTogglePlay: () -> Unit,
     onDragOpenDelta: ((Float) -> Unit)? = null,
-    onDragOpenEnd: ((shouldOpen: Boolean, velocityY: Float) -> Unit)? = null
+    onDragOpenEnd: ((shouldOpen: Boolean, velocityY: Float) -> Unit)? = null,
+    positionMs: Long = 0L,
+    durationMs: Long = state.currentTrack?.durationMs ?: 0L,
+    tempoPercent: Float = 100f,
+    pitchSemitones: Float = 0f
 ) {
     val track = state.currentTrack ?: return
+    val extras = LocalStudioThemeExtras.current
     var totalDragY by remember { mutableFloatStateOf(0f) }
 
+    val safeDuration = durationMs.coerceAtLeast(track.durationMs).coerceAtLeast(1L)
+    val progressFraction = (positionMs.toFloat() / safeDuration.toFloat()).coerceIn(0f, 1f)
+    val normalizedPitch = if (abs(pitchSemitones) < 0.005f) 0f else pitchSemitones
+    val dspBadge = "${tempoPercent.toInt()}% • ${String.format(Locale.US, "%+.2f", normalizedPitch)}"
+
     Surface(
-        color = MaterialTheme.colorScheme.surface,
+        color = extras.barBg,
         modifier = Modifier
             .fillMaxWidth()
             .pointerInput(onDragOpenDelta, onDragOpenEnd) {
@@ -767,20 +804,33 @@ fun MiniPlayerStrip(
             .testTag("mini_player_bar")
     ) {
         Column(modifier = Modifier.navigationBarsPadding()) {
-            HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+            // Top slim progress line along mini-player border
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(2.5.dp)
+                    .background(extras.trackBg)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxHeight()
+                        .fillMaxWidth(progressFraction)
+                        .background(MaterialTheme.colorScheme.primary)
+                )
+            }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(62.dp)
-                    .padding(start = 12.dp, end = 6.dp),
+                    .height(64.dp)
+                    .padding(start = 14.dp, end = 10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 TrackArtworkBox(
                     uriString = track.uriString,
                     albumId = track.albumId,
                     lastModifiedMs = track.lastModifiedMs,
-                    size = 44.dp,
-                    cornerRadius = 5.dp,
+                    size = 40.dp,
+                    cornerRadius = 12.dp,
                     isActive = true
                 )
 
@@ -788,41 +838,74 @@ fun MiniPlayerStrip(
                     modifier = Modifier
                         .weight(1f)
                         .padding(horizontal = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(1.dp)
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     Text(
                         text = track.title,
-                        style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.sp, fontWeight = FontWeight.Normal),
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontSize = (14f * extras.fontSizeScale).sp,
+                            fontWeight = FontWeight.SemiBold
+                        ),
                         color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    Text(
-                        text = track.artist.ifBlank { "<unknown artist>" },
-                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = dspBadge,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontFamily = ChakraPetchFontFamily,
+                                fontSize = (11.5f * extras.fontSizeScale).sp,
+                                fontWeight = FontWeight.SemiBold,
+                                fontFeatureSettings = "tnum"
+                            ),
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1
+                        )
+                        Text(
+                            text = "• ${track.artist.ifBlank { "<unknown artist>" }}",
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                fontSize = (12f * extras.fontSizeScale).sp
+                            ),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
 
-                IconButton(
-                    onClick = onTogglePlay,
-                    enabled = !state.isLoadingTrack,
-                    modifier = Modifier.size(48.dp).testTag("mini_player_play_pause")
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable(enabled = !state.isLoadingTrack, onClick = onTogglePlay)
+                        .testTag("mini_player_play_pause")
                 ) {
-                    if (state.isLoadingTrack) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(20.dp),
-                            strokeWidth = 2.dp,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                    } else {
-                        Icon(
-                            imageVector = if (state.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                            contentDescription = if (state.isPlaying) "Pause" else "Play",
-                            tint = MaterialTheme.colorScheme.onSurface
-                        )
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(MaterialTheme.colorScheme.primary)
+                    ) {
+                        if (state.isLoadingTrack) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.onPrimary
+                            )
+                        } else {
+                            Icon(
+                                imageVector = if (state.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                contentDescription = if (state.isPlaying) "Pause" else "Play",
+                                tint = MaterialTheme.colorScheme.onPrimary,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
                     }
                 }
             }

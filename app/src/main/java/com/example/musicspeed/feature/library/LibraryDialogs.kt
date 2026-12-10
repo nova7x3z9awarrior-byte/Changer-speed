@@ -35,6 +35,8 @@ import com.example.musicspeed.feature.PlaylistUiModel
 import com.example.musicspeed.feature.TrackDetailsUiState
 import com.example.musicspeed.playback.RecorderStatus
 import com.example.musicspeed.playback.RecorderUiState
+import com.example.ui.theme.ChakraPetchFontFamily
+import com.example.ui.theme.LocalStudioThemeExtras
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -60,7 +62,11 @@ fun SortOrderSheet(
         ) {
             Text(
                 text = "Sort by",
-                style = MaterialTheme.typography.titleLarge.copy(fontSize = 20.sp, fontWeight = FontWeight.Normal),
+                style = MaterialTheme.typography.titleLarge.copy(
+                    fontFamily = ChakraPetchFontFamily,
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.SemiBold
+                ),
                 color = MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier
                     .align(Alignment.CenterHorizontally)
@@ -153,12 +159,13 @@ fun AddToPlaylistSheet(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(14.dp)
             ) {
+                val extras = LocalStudioThemeExtras.current
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
                         .size(44.dp)
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(MaterialTheme.colorScheme.primaryContainer)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(extras.accentTint)
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Favorite,
@@ -422,7 +429,11 @@ fun AudioRecorderSheet(
 
             Text(
                 text = FormatUtils.formatTimePreciseMs(recorderState.elapsedMs),
-                style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Medium),
+                style = MaterialTheme.typography.headlineMedium.copy(
+                    fontFamily = ChakraPetchFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    fontFeatureSettings = "tnum"
+                ),
                 color = if (recorderState.status == RecorderStatus.RECORDING) {
                     MaterialTheme.colorScheme.primary
                 } else {

@@ -23,6 +23,8 @@ import com.example.musicspeed.data.local.entity.CustomReverbPresetEntity
 import com.example.musicspeed.domain.model.BuiltInReverbPreset
 import com.example.musicspeed.domain.model.ReverbParameters
 import com.example.musicspeed.domain.model.StopPlayingAtOption
+import com.example.ui.theme.ChakraPetchFontFamily
+import com.example.ui.theme.LocalStudioThemeExtras
 import kotlin.math.roundToInt
 
 /**
@@ -175,26 +177,31 @@ fun ReverbExpandedPanel(
                 ?: "Custom"
         }
 
+        val extras = LocalStudioThemeExtras.current
         // Compact Preset Dropdown Selector
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 4.dp),
+                .padding(horizontal = 18.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Text(
                 text = "Preset",
-                style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp, fontWeight = FontWeight.Medium),
+                style = MaterialTheme.typography.bodyLarge.copy(
+                    fontFamily = ChakraPetchFontFamily,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold
+                ),
                 color = MaterialTheme.colorScheme.onBackground
             )
             Box {
                 Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                    shape = RoundedCornerShape(10.dp),
+                    color = extras.iconTileBg,
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                     modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
+                        .clip(RoundedCornerShape(10.dp))
                         .clickable { showPresetMenu = true }
                         .defaultMinSize(minHeight = 40.dp)
                         .testTag("reverb_preset_dropdown")
@@ -206,7 +213,10 @@ fun ReverbExpandedPanel(
                     ) {
                         Text(
                             text = activePresetLabel,
-                            style = MaterialTheme.typography.bodyMedium,
+                            style = MaterialTheme.typography.bodyMedium.copy(
+                                fontFamily = ChakraPetchFontFamily,
+                                fontWeight = FontWeight.SemiBold
+                            ),
                             color = if (reverbEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
                         )
                         Icon(

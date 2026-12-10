@@ -1,6 +1,10 @@
 package com.example.musicspeed.feature.player
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -8,8 +12,6 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -17,7 +19,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -30,7 +31,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
@@ -41,12 +41,15 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.musicspeed.core.ui.CompactEffectSliderRow
+import com.example.musicspeed.core.ui.StudioSleekTrackSlider
+import com.example.musicspeed.core.ui.StudioSquareSwitch
 import com.example.musicspeed.core.ui.TrackArtworkBox
-import com.example.musicspeed.core.ui.WaveformBarView
 import com.example.musicspeed.core.util.FormatUtils
 import com.example.musicspeed.domain.model.PlaybackMode
 import com.example.musicspeed.feature.MainViewModel
 import com.example.musicspeed.feature.library.AddToPlaylistSheet
+import com.example.ui.theme.ChakraPetchFontFamily
+import com.example.ui.theme.LocalStudioThemeExtras
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -68,6 +71,7 @@ fun PlayerScreen(
     val favoriteTrackIds by viewModel.favoriteTrackIds.collectAsStateWithLifecycle()
     val playlistUiModels by viewModel.playlistUiModels.collectAsStateWithLifecycle()
     val exportState by viewModel.exportState.collectAsStateWithLifecycle()
+    val extras = LocalStudioThemeExtras.current
 
     var reverbExpanded by remember { mutableStateOf(false) }
     var showOverflowMenu by remember { mutableStateOf(false) }
@@ -78,9 +82,20 @@ fun PlayerScreen(
     var exportNameInput by remember { mutableStateOf("") }
     var totalDragDownY by remember { mutableFloatStateOf(0f) }
 
+    val audioPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            viewModel.importAudioFiles(uris, autoPlayFirst = true)
+        }
+    }
+
     val reverbArrowRotation by animateFloatAsState(
         targetValue = if (reverbExpanded) 180f else 0f,
-        animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+        animationSpec = tween(
+            durationMillis = if (extras.uiAnimationsEnabled) 220 else 0,
+            easing = FastOutSlowInEasing
+        ),
         label = "reverb_arrow_rotation"
     )
 
@@ -98,11 +113,11 @@ fun PlayerScreen(
             .statusBarsPadding()
             .navigationBarsPadding()
     ) {
-        // 1. Top Header Bar (Interactive smooth downward drag minimizes directly to Mini-Player)
+        // 1. Top Header Bar (Interactive downward drag minimizes cleanly to Mini-Player)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(56.dp)
+                .height(60.dp)
                 .pointerInput(onDragMinimizeDelta, onDragMinimizeEnd) {
                     val velocityTracker = VelocityTracker()
                     detectVerticalDragGestures(
@@ -136,7 +151,7 @@ fun PlayerScreen(
                         }
                     )
                 }
-                .padding(horizontal = 4.dp)
+                .padding(horizontal = 6.dp)
                 .testTag("player_header_swipe_area"),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -146,7 +161,7 @@ fun PlayerScreen(
             ) {
                 Icon(
                     imageVector = Icons.Rounded.KeyboardArrowDown,
-                    contentDescription = "Minimize player",
+                    contentDescription = "Back to Library",
                     tint = MaterialTheme.colorScheme.onBackground
                 )
             }
@@ -155,21 +170,35 @@ fun PlayerScreen(
                 uriString = track?.uriString,
                 albumId = track?.albumId ?: 0L,
                 lastModifiedMs = track?.lastModifiedMs ?: 0L,
-                size = 34.dp,
-                cornerRadius = 5.dp,
+                size = 40.dp,
+                cornerRadius = 12.dp,
                 isActive = true
             )
 
             Text(
                 text = track?.title ?: "No track selected",
-                style = MaterialTheme.typography.titleMedium.copy(fontSize = 17.sp, fontWeight = FontWeight.Normal),
+                style = MaterialTheme.typography.titleMedium.copy(
+                    fontSize = (16f * extras.fontSizeScale).sp,
+                    fontWeight = FontWeight.SemiBold
+                ),
                 color = MaterialTheme.colorScheme.onBackground,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier
                     .weight(1f)
-                    .padding(horizontal = 10.dp)
+                    .padding(horizontal = 12.dp)
             )
+
+            IconButton(
+                onClick = { showQueueSheet = true },
+                modifier = Modifier.size(48.dp).testTag("player_queue_button")
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.QueueMusic,
+                    contentDescription = "Up Next Queue",
+                    tint = MaterialTheme.colorScheme.onBackground
+                )
+            }
 
             Box {
                 IconButton(
@@ -186,6 +215,21 @@ fun PlayerScreen(
                     expanded = showOverflowMenu,
                     onDismissRequest = { showOverflowMenu = false }
                 ) {
+                    DropdownMenuItem(
+                        text = { Text("Load MP3 / WAV") },
+                        leadingIcon = {
+                            Icon(
+                                Icons.Rounded.AudioFile,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        },
+                        onClick = {
+                            showOverflowMenu = false
+                            audioPickerLauncher.launch(arrayOf("audio/*"))
+                        },
+                        modifier = Modifier.testTag("player_menu_load_audio")
+                    )
                     DropdownMenuItem(
                         text = { Text("Save Edited Track") },
                         leadingIcon = { Icon(Icons.Rounded.SaveAlt, contentDescription = null) },
@@ -225,21 +269,19 @@ fun PlayerScreen(
                         },
                         modifier = Modifier.testTag("player_menu_favorite")
                     )
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.65f))
                     DropdownMenuItem(
                         text = { Text("Reset Tempo, Pitch & Reverb") },
-                        leadingIcon = { Icon(Icons.Rounded.Refresh, contentDescription = null) },
+                        leadingIcon = {
+                            Icon(
+                                Icons.Rounded.Refresh,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        },
                         onClick = {
                             showOverflowMenu = false
                             viewModel.resetAllEffects()
-                        }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Queue (${queueItems.size})") },
-                        leadingIcon = { Icon(Icons.AutoMirrored.Rounded.QueueMusic, contentDescription = null) },
-                        onClick = {
-                            showOverflowMenu = false
-                            showQueueSheet = true
                         }
                     )
                     DropdownMenuItem(
@@ -259,13 +301,53 @@ fun PlayerScreen(
                             showStopAtDialog = true
                         }
                     )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.65f))
+                    Text(
+                        text = "BAR THICKNESS",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        listOf(3f, 5f, 7f).forEach { thick ->
+                            val selected = abs(extras.sliderBarThicknessDp - thick) < 0.6f
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = if (selected) extras.accentTint else extras.iconTileBg,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable {
+                                        viewModel.setSliderBarThicknessDp(thick)
+                                        showOverflowMenu = false
+                                    }
+                                    .padding(vertical = 1.dp)
+                            ) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier.padding(vertical = 6.dp)
+                                ) {
+                                    Text(
+                                        text = "${thick.toInt()}px",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
 
         HorizontalDivider(color = MaterialTheme.colorScheme.outline)
 
-        // 2. Tempo Control Row (15%..500%, default 100% centered parallel with Pitch)
+        // 2. Tempo Control Row (15%..500%, 100% center)
         CompactEffectSliderRow(
             label = "Tempo",
             value = dsp.tempoPercent,
@@ -283,7 +365,7 @@ fun PlayerScreen(
 
         HorizontalDivider(color = MaterialTheme.colorScheme.outline)
 
-        // 3. Pitch Control Row (-24..+24 semitones, exact 0.10 step increments)
+        // 3. Pitch Control Row (-24..+24 semitones, exact 0.10 steps)
         CompactEffectSliderRow(
             label = "Pitch",
             value = dsp.pitchSemitones,
@@ -301,12 +383,12 @@ fun PlayerScreen(
 
         HorizontalDivider(color = MaterialTheme.colorScheme.outline)
 
-        // 4. Reverb Header Row (Exact match to reference screenshot: Reverb v/ʌ   [Switch] [Reset])
+        // 4. Reverb Header Row (Chakra Petch label + preset tag + square studio switch + reset)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .defaultMinSize(minHeight = 56.dp)
-                .padding(start = 16.dp, end = 8.dp, top = 2.dp, bottom = 2.dp),
+                .defaultMinSize(minHeight = 58.dp)
+                .padding(start = 18.dp, end = 10.dp, top = 4.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Row(
@@ -320,32 +402,41 @@ fun PlayerScreen(
             ) {
                 Text(
                     text = "Reverb",
-                    style = MaterialTheme.typography.titleMedium.copy(fontSize = 16.sp, fontWeight = FontWeight.Medium),
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        fontFamily = ChakraPetchFontFamily,
+                        fontSize = (17f * extras.fontSizeScale).sp,
+                        fontWeight = FontWeight.SemiBold
+                    ),
                     color = MaterialTheme.colorScheme.onBackground
                 )
-                Spacer(Modifier.width(12.dp))
+                if (dsp.reverbEnabled) {
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = dsp.reverbPresetName,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
                 Icon(
                     imageVector = Icons.Rounded.KeyboardArrowDown,
                     contentDescription = if (reverbExpanded) "Collapse reverb controls" else "Expand reverb controls",
-                    tint = MaterialTheme.colorScheme.onBackground,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.graphicsLayer { rotationZ = reverbArrowRotation }
                 )
             }
 
             Spacer(Modifier.weight(1f))
 
-            Switch(
+            StudioSquareSwitch(
                 checked = dsp.reverbEnabled,
                 onCheckedChange = viewModel::setReverbEnabled,
-                colors = SwitchDefaults.colors(
-                    checkedThumbColor = MaterialTheme.colorScheme.primary,
-                    checkedTrackColor = MaterialTheme.colorScheme.primaryContainer,
-                    uncheckedThumbColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                    uncheckedTrackColor = MaterialTheme.colorScheme.surface,
-                    uncheckedBorderColor = MaterialTheme.colorScheme.onSurfaceVariant
-                ),
                 modifier = Modifier.testTag("reverb_switch")
             )
+
+            Spacer(Modifier.width(4.dp))
 
             IconButton(
                 onClick = { viewModel.restoreDefaultReverb(disableReverb = true) },
@@ -354,52 +445,38 @@ fun PlayerScreen(
                 Icon(
                     imageVector = Icons.Rounded.Refresh,
                     contentDescription = "Reset Reverb",
-                    tint = MaterialTheme.colorScheme.onBackground
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(19.dp)
                 )
             }
         }
 
-        // 5. Dynamic Middle Stage: Waveform smoothly exits when Reverb expands downward & returns on collapse
+        HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+
+        // 5. Open Flat Studio Space (No waveform visualizer; expands 6-param Reverb when opened)
         Box(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
         ) {
-            // Waveform layer (slides/fades out gracefully when Reverb opens)
-            androidx.compose.animation.AnimatedVisibility(
-                visible = !reverbExpanded,
-                enter = fadeIn(tween(240)) + slideInVertically(
-                    animationSpec = tween(280, easing = FastOutSlowInEasing),
-                    initialOffsetY = { it / 3 }
-                ),
-                exit = fadeOut(tween(180)) + slideOutVertically(
-                    animationSpec = tween(240, easing = FastOutSlowInEasing),
-                    targetOffsetY = { it / 2 }
-                ),
-                modifier = Modifier.fillMaxSize()
-            ) {
-                Column(modifier = Modifier.fillMaxSize()) {
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outline)
-                    PlayerWaveformSection(
-                        viewModel = viewModel,
-                        waveformPeaks = playerState.waveformPeaks,
-                        durationMs = playerState.durationMs,
-                        modifier = Modifier.weight(1f).fillMaxWidth()
-                    )
-                }
-            }
-
-            // Expanded 6-control Reverb layer (smoothly unfurls into freed space)
             androidx.compose.animation.AnimatedVisibility(
                 visible = reverbExpanded,
-                enter = fadeIn(tween(220)) + expandVertically(
-                    animationSpec = tween(280, easing = FastOutSlowInEasing),
-                    expandFrom = Alignment.Top
-                ),
-                exit = fadeOut(tween(180)) + shrinkVertically(
-                    animationSpec = tween(240, easing = FastOutSlowInEasing),
-                    shrinkTowards = Alignment.Top
-                ),
+                enter = if (extras.uiAnimationsEnabled) {
+                    fadeIn(tween(200)) + expandVertically(
+                        animationSpec = tween(250, easing = FastOutSlowInEasing),
+                        expandFrom = Alignment.Top
+                    )
+                } else {
+                    EnterTransition.None
+                },
+                exit = if (extras.uiAnimationsEnabled) {
+                    fadeOut(tween(160)) + shrinkVertically(
+                        animationSpec = tween(220, easing = FastOutSlowInEasing),
+                        shrinkTowards = Alignment.Top
+                    )
+                } else {
+                    ExitTransition.None
+                },
                 modifier = Modifier.fillMaxSize()
             ) {
                 Column(
@@ -422,11 +499,10 @@ fun PlayerScreen(
                 }
             }
 
-            // Keep loading/error status visible regardless of Waveform vs Reverb state
             if (playerState.isLoadingTrack) {
                 Surface(
                     shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+                    color = extras.iconTileBg.copy(alpha = 0.96f),
                     tonalElevation = 4.dp,
                     modifier = Modifier
                         .align(Alignment.Center)
@@ -474,23 +550,31 @@ fun PlayerScreen(
             }
         }
 
-        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
-
-        // 6. Seek Bar Row (Always pinned cleanly above Transport)
-        PlayerSeekSliderRow(
-            viewModel = viewModel,
-            durationMs = playerState.durationMs
-        )
-
-        // 7. 7-Icon Transport Row
-        Row(
+        // 6. Dark Bottom Playback & Transport Footer
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+                .background(extras.barBg)
         ) {
-            Box(contentAlignment = Alignment.Center) {
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+
+            Spacer(Modifier.height(10.dp))
+
+            PlayerSeekSliderRow(
+                viewModel = viewModel,
+                durationMs = playerState.durationMs
+            )
+
+            Spacer(Modifier.height(8.dp))
+
+            // 7-Icon Transport Row with Rounded-Square Accent Play Button
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
                 IconButton(
                     onClick = {
                         val next = viewModel.coordinator.cyclePlaybackMode()
@@ -505,148 +589,155 @@ fun PlayerScreen(
                         imageVector = playbackModeIcon(playerState.playbackMode),
                         contentDescription = "Playback mode: ${playerState.playbackMode.label}",
                         tint = if (isDefaultMode) {
-                            MaterialTheme.colorScheme.onBackground
+                            MaterialTheme.colorScheme.onSurfaceVariant
                         } else {
                             MaterialTheme.colorScheme.primary
                         }
                     )
                 }
-            }
 
-            IconButton(
-                onClick = viewModel.coordinator::skipToPrevious,
-                modifier = Modifier.size(48.dp).testTag("transport_previous_button")
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.SkipPrevious,
-                    contentDescription = "Previous track",
-                    tint = MaterialTheme.colorScheme.onBackground
-                )
-            }
-
-            IconButton(
-                onClick = { viewModel.coordinator.seekRelativeSeconds(-10) },
-                modifier = Modifier.size(48.dp).testTag("transport_rewind_button")
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.FastRewind,
-                    contentDescription = "Rewind 10 seconds",
-                    tint = MaterialTheme.colorScheme.onBackground
-                )
-            }
-
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .size(64.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.primaryContainer)
-                    .clickable(enabled = track != null && !playerState.isLoadingTrack) {
-                        viewModel.coordinator.togglePlayPause()
-                    }
-                    .testTag("transport_play_pause_button")
-            ) {
-                if (playerState.isLoadingTrack) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(26.dp),
-                        strokeWidth = 2.5.dp,
-                        color = Color.White
-                    )
-                } else {
+                IconButton(
+                    onClick = viewModel.coordinator::skipToPrevious,
+                    modifier = Modifier.size(48.dp).testTag("transport_previous_button")
+                ) {
                     Icon(
-                        imageVector = if (playerState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                        contentDescription = if (playerState.isPlaying) "Pause" else "Play",
-                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                        modifier = Modifier.size(30.dp)
+                        imageVector = Icons.Rounded.SkipPrevious,
+                        contentDescription = "Previous track",
+                        tint = MaterialTheme.colorScheme.onBackground
+                    )
+                }
+
+                IconButton(
+                    onClick = { viewModel.coordinator.seekRelativeSeconds(-10) },
+                    modifier = Modifier.size(48.dp).testTag("transport_rewind_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.FastRewind,
+                        contentDescription = "Rewind 10 seconds",
+                        tint = MaterialTheme.colorScheme.onBackground
+                    )
+                }
+
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(60.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(MaterialTheme.colorScheme.primary)
+                        .clickable(enabled = track != null && !playerState.isLoadingTrack) {
+                            viewModel.coordinator.togglePlayPause()
+                        }
+                        .testTag("transport_play_pause_button")
+                ) {
+                    if (playerState.isLoadingTrack) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(26.dp),
+                            strokeWidth = 2.5.dp,
+                            color = MaterialTheme.colorScheme.onPrimary
+                        )
+                    } else {
+                        Icon(
+                            imageVector = if (playerState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                            contentDescription = if (playerState.isPlaying) "Pause" else "Play",
+                            tint = MaterialTheme.colorScheme.onPrimary,
+                            modifier = Modifier.size(32.dp)
+                        )
+                    }
+                }
+
+                IconButton(
+                    onClick = { viewModel.coordinator.seekRelativeSeconds(10) },
+                    modifier = Modifier.size(48.dp).testTag("transport_forward_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.FastForward,
+                        contentDescription = "Forward 10 seconds",
+                        tint = MaterialTheme.colorScheme.onBackground
+                    )
+                }
+
+                IconButton(
+                    onClick = { viewModel.coordinator.skipToNext() },
+                    modifier = Modifier.size(48.dp).testTag("transport_next_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.SkipNext,
+                        contentDescription = "Next track",
+                        tint = MaterialTheme.colorScheme.onBackground
+                    )
+                }
+
+                IconButton(
+                    onClick = viewModel.coordinator::toggleShuffle,
+                    modifier = Modifier.size(48.dp).testTag("transport_shuffle_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Shuffle,
+                        contentDescription = "Toggle shuffle",
+                        tint = if (playerState.shuffleEnabled) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        }
                     )
                 }
             }
 
-            IconButton(
-                onClick = { viewModel.coordinator.seekRelativeSeconds(10) },
-                modifier = Modifier.size(48.dp).testTag("transport_forward_button")
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.FastForward,
-                    contentDescription = "Forward 10 seconds",
-                    tint = MaterialTheme.colorScheme.onBackground
+            if (playerState.playbackMode == PlaybackMode.STOP_AT) {
+                val timerText = playerState.stopAtRemainingMs?.let {
+                    "Stop at: ${FormatUtils.formatTimeMs(it)} (tap to change)"
+                } ?: "Stop at: ${playerState.stopAtOption.label} (tap to change)"
+                Text(
+                    text = timerText,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier
+                        .align(Alignment.CenterHorizontally)
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable { showStopAtDialog = true }
+                        .padding(horizontal = 10.dp, vertical = 2.dp)
+                        .testTag("stop_at_status_label")
                 )
             }
 
-            IconButton(
-                onClick = { viewModel.coordinator.skipToNext() },
-                modifier = Modifier.size(48.dp).testTag("transport_next_button")
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.SkipNext,
-                    contentDescription = "Next track",
-                    tint = MaterialTheme.colorScheme.onBackground
-                )
-            }
+            Spacer(Modifier.height(4.dp))
 
-            IconButton(
-                onClick = viewModel.coordinator::toggleShuffle,
-                modifier = Modifier.size(48.dp).testTag("transport_shuffle_button")
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Shuffle,
-                    contentDescription = "Toggle shuffle",
-                    tint = if (playerState.shuffleEnabled) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        MaterialTheme.colorScheme.onBackground
-                    }
-                )
-            }
-        }
-
-        if (playerState.playbackMode == PlaybackMode.STOP_AT) {
-            val timerText = playerState.stopAtRemainingMs?.let {
-                "Stop at: ${FormatUtils.formatTimeMs(it)} (tap to change)"
-            } ?: "Stop at: ${playerState.stopAtOption.label} (tap to change)"
-            Text(
-                text = timerText,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.primary,
+            // Footer "Next:" line
+            Row(
                 modifier = Modifier
-                    .align(Alignment.CenterHorizontally)
-                    .clip(RoundedCornerShape(6.dp))
-                    .clickable { showStopAtDialog = true }
-                    .padding(horizontal = 10.dp, vertical = 2.dp)
-                    .testTag("stop_at_status_label")
-            )
-        }
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = 40.dp)
+                    .clickable { showQueueSheet = true }
+                    .padding(horizontal = 24.dp, vertical = 8.dp)
+                    .testTag("playing_next_footer"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.QueueMusic,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = playingNext?.let { "Next: ${it.title}" }
+                        ?: when (playerState.playbackMode) {
+                            PlaybackMode.REPEAT_ONE -> "Repeat: Current track"
+                            PlaybackMode.STOP_AT -> "Stop: ${playerState.stopAtOption.label}"
+                            else -> "Next: End of queue"
+                        },
+                    style = MaterialTheme.typography.bodyMedium.copy(
+                        fontSize = (12.5f * extras.fontSizeScale).sp,
+                        fontWeight = FontWeight.Medium
+                    ),
+                    color = MaterialTheme.colorScheme.primary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
 
-        // 8. "Playing next:" Footer
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .defaultMinSize(minHeight = 40.dp)
-                .clickable { showQueueSheet = true }
-                .padding(horizontal = 24.dp, vertical = 6.dp)
-                .testTag("playing_next_footer"),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Center
-        ) {
-            Icon(
-                imageVector = Icons.AutoMirrored.Rounded.QueueMusic,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(18.dp)
-            )
-            Spacer(Modifier.width(8.dp))
-            Text(
-                text = playingNext?.let { "Playing next: ${it.title}" }
-                    ?: when (playerState.playbackMode) {
-                        PlaybackMode.REPEAT_ONE -> "Repeat: Current track"
-                        PlaybackMode.STOP_AT -> "Stop: ${playerState.stopAtOption.label}"
-                        else -> "Playing next: End of queue"
-                    },
-                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp),
-                color = MaterialTheme.colorScheme.primary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+            Spacer(Modifier.height(6.dp))
         }
     }
 
@@ -714,7 +805,8 @@ fun PlayerScreen(
                                         uriString = qTrack.uriString,
                                         albumId = qTrack.albumId,
                                         lastModifiedMs = qTrack.lastModifiedMs,
-                                        size = 40.dp
+                                        size = 40.dp,
+                                        cornerRadius = 10.dp
                                     )
                                     Column(modifier = Modifier.weight(1f).padding(horizontal = 12.dp)) {
                                         Text(
@@ -864,72 +956,57 @@ fun PlayerScreen(
 }
 
 @Composable
-private fun PlayerWaveformSection(
-    viewModel: MainViewModel,
-    waveformPeaks: FloatArray,
-    durationMs: Long,
-    modifier: Modifier = Modifier
-) {
-    val positionMs by viewModel.playerPositionMs.collectAsStateWithLifecycle()
-    val safeDur = durationMs.coerceAtLeast(1L)
-    val displayPosMs = positionMs.coerceIn(0L, safeDur)
-
-    Box(
-        modifier = modifier.padding(horizontal = 4.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        WaveformBarView(
-            peaks = waveformPeaks,
-            durationMs = durationMs,
-            positionMs = displayPosMs,
-            onSeekMs = viewModel.coordinator::seekToMs,
-            modifier = Modifier
-                .fillMaxWidth()
-                .fillMaxHeight(0.68f)
-        )
-    }
-}
-
-@Composable
 private fun PlayerSeekSliderRow(
     viewModel: MainViewModel,
     durationMs: Long
 ) {
     val positionMs by viewModel.playerPositionMs.collectAsStateWithLifecycle()
+    val extras = LocalStudioThemeExtras.current
     var isScrubbing by remember { mutableStateOf(false) }
-    var scrubMs by remember { mutableFloatStateOf(0f) }
+    var scrubFrac by remember { mutableFloatStateOf(0f) }
     val safeDur = durationMs.coerceAtLeast(1L)
-    val displayPosMs = if (isScrubbing) scrubMs.toLong() else positionMs.coerceIn(0L, safeDur)
+    val currentFrac = if (isScrubbing) {
+        scrubFrac
+    } else {
+        (positionMs.coerceIn(0L, safeDur).toFloat() / safeDur.toFloat()).coerceIn(0f, 1f)
+    }
+    val displayPosMs = if (isScrubbing) (scrubFrac * safeDur).toLong() else positionMs.coerceIn(0L, safeDur)
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 14.dp),
+            .padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
             text = FormatUtils.formatTimeMs(displayPosMs),
-            style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
-            color = MaterialTheme.colorScheme.onBackground,
-            modifier = Modifier.widthIn(min = 42.dp)
+            style = MaterialTheme.typography.bodySmall.copy(
+                fontFamily = ChakraPetchFontFamily,
+                fontSize = (13.5f * extras.fontSizeScale).sp,
+                fontFeatureSettings = "tnum"
+            ),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.widthIn(min = 44.dp)
         )
 
-        Slider(
-            value = displayPosMs.toFloat(),
-            onValueChange = {
+        StudioSleekTrackSlider(
+            fraction = currentFrac,
+            onFractionChange = { frac ->
                 isScrubbing = true
-                scrubMs = it
+                scrubFrac = frac.coerceIn(0f, 1f)
             },
-            onValueChangeFinished = {
-                viewModel.coordinator.seekToMs(scrubMs.toLong())
-                isScrubbing = false
+            onChangeFinished = {
+                if (isScrubbing) {
+                    viewModel.coordinator.seekToMs((scrubFrac * safeDur).toLong())
+                    isScrubbing = false
+                }
             },
-            valueRange = 0f..safeDur.toFloat(),
-            colors = SliderDefaults.colors(
-                thumbColor = MaterialTheme.colorScheme.primary,
-                activeTrackColor = MaterialTheme.colorScheme.primary,
-                inactiveTrackColor = MaterialTheme.colorScheme.surfaceVariant
-            ),
+            centerFraction = null,
+            trackThicknessDp = 6f,
+            accentColor = MaterialTheme.colorScheme.primary,
+            accentHoverColor = extras.accentHover,
+            trackColor = extras.trackBg,
+            thumbRingColor = extras.barBg,
             modifier = Modifier
                 .weight(1f)
                 .padding(horizontal = 6.dp)
@@ -938,9 +1015,13 @@ private fun PlayerSeekSliderRow(
 
         Text(
             text = FormatUtils.formatTimeMs(durationMs),
-            style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
-            color = MaterialTheme.colorScheme.onBackground,
-            modifier = Modifier.widthIn(min = 42.dp)
+            style = MaterialTheme.typography.bodySmall.copy(
+                fontFamily = ChakraPetchFontFamily,
+                fontSize = (13.5f * extras.fontSizeScale).sp,
+                fontFeatureSettings = "tnum"
+            ),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.widthIn(min = 44.dp)
         )
     }
 }

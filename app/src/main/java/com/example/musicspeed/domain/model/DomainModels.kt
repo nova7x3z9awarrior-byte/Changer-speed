@@ -37,6 +37,63 @@ enum class AppThemeMode(val displayName: String) {
 }
 
 @Serializable
+enum class AccentColorOption(
+    val displayName: String,
+    val accentHex: Long,
+    val accentHoverHex: Long,
+    val onAccentHex: Long
+) {
+    VOLT_LIME("Volt Lime", 0xFFC6F600L, 0xFFD4FF1AL, 0xFF0B0E11L),
+    ELECTRIC_BLUE("Electric Blue", 0xFF60A5FAL, 0xFF93C5FDL, 0xFF04142BL),
+    CYAN("Cyan", 0xFF22D3EEL, 0xFF67E8F9L, 0xFF041C24L),
+    EMERALD("Emerald", 0xFF34D399L, 0xFF6EE7B7L, 0xFF052014L),
+    CORAL("Coral", 0xFFFB7185L, 0xFFFDA4AFL, 0xFF28070EL),
+    AMBER("Amber", 0xFFFBBF24L, 0xFFFCD34DL, 0xFF261702L)
+}
+
+@Serializable
+enum class FontSizeScale(
+    val displayName: String,
+    val multiplier: Float
+) {
+    SMALL("Small", 0.90f),
+    MEDIUM("Medium", 1.00f),
+    LARGE("Large", 1.14f)
+}
+
+@Serializable
+enum class AudioLatencyMode(
+    val nativeMode: Int,
+    val displayName: String,
+    val description: String
+) {
+    LOW(0, "Low", "Smallest Oboe burst targets for snappy slider and seek response"),
+    BALANCED(1, "Balanced", "Standard Oboe burst buffering for steady everyday playback"),
+    STABLE(2, "Stable", "Extra buffer headroom to keep background playback glitch-free")
+}
+
+@Serializable
+enum class AudioBufferSize(
+    val frames: Int,
+    val displayName: String
+) {
+    AUTO(0, "Automatic"),
+    FRAMES_1024(1024, "1024 frames"),
+    FRAMES_2048(2048, "2048 frames"),
+    FRAMES_4096(4096, "4096 frames")
+}
+
+@Serializable
+enum class AiProcessingMode(
+    val displayName: String,
+    val description: String
+) {
+    AUTOMATIC("Automatic", "Automatically select the best supported execution backend"),
+    CPU("CPU", "Offline multi-core CPU inference supported across all devices"),
+    NNAPI("NNAPI", "Android Neural Networks API acceleration (Android 9 / API 28+)")
+}
+
+@Serializable
 enum class AudioQualityMode(
     val nativeMode: Int,
     val displayName: String,

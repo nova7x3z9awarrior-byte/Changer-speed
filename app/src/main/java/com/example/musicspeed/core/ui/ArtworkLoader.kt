@@ -206,6 +206,29 @@ object AlbumArtCache {
         }
     }
 
+    fun getDiskCacheSizeBytes(context: Context): Long {
+        val appContext = context.applicationContext ?: context
+        val dir = File(appContext.cacheDir, "thumb_cache")
+        if (!dir.exists()) return 0L
+        return dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+    }
+
+    fun clearCache(context: Context): Long {
+        memoryCache.evictAll()
+        missingKeys.clear()
+        val appContext = context.applicationContext ?: context
+        val dir = File(appContext.cacheDir, "thumb_cache")
+        if (!dir.exists()) return 0L
+        var cleared = 0L
+        dir.listFiles()?.forEach { f ->
+            val len = f.length()
+            if (f.deleteRecursively()) {
+                cleared += len
+            }
+        }
+        return cleared
+    }
+
     fun getCachedThumbnail(
         uriString: String?,
         albumId: Long,
@@ -477,13 +500,14 @@ fun TrackArtworkBox(
     }
 
     val img = cachedSync ?: asyncBitmap
+    val extras = com.example.ui.theme.LocalStudioThemeExtras.current
     val baseModifier = if (fillContainer) modifier.fillMaxSize() else modifier.size(size)
 
     Box(
         contentAlignment = Alignment.Center,
         modifier = baseModifier
             .then(if (cornerRadius > 0.dp) Modifier.clip(RoundedCornerShape(cornerRadius)) else Modifier)
-            .background(MaterialTheme.colorScheme.surfaceVariant)
+            .background(extras.iconTileBg)
     ) {
         if (img != null) {
             Image(
@@ -499,9 +523,9 @@ fun TrackArtworkBox(
                 tint = if (isActive) {
                     MaterialTheme.colorScheme.primary
                 } else {
-                    MaterialTheme.colorScheme.onBackground.copy(alpha = 0.68f)
+                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f)
                 },
-                modifier = Modifier.size(if (fillContainer) 64.dp else size * 0.54f)
+                modifier = Modifier.size(if (fillContainer) 64.dp else size * 0.48f)
             )
         }
     }

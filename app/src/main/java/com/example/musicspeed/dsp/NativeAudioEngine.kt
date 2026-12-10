@@ -117,6 +117,12 @@ object NativeAudioEngine {
         }
     }
 
+    fun setAudioBufferConfig(latencyMode: Int, bufferSizeFrames: Int) {
+        if (isLoaded) {
+            nativeSetAudioBufferConfig(latencyMode, bufferSizeFrames)
+        }
+    }
+
     fun createOfflineSession(
         sampleRate: Int,
         tempoPercent: Float,
@@ -216,6 +222,7 @@ object NativeAudioEngine {
         limiterEnabled: Boolean,
         normalizationEnabled: Boolean
     )
+    private external fun nativeSetAudioBufferConfig(latencyMode: Int, bufferSizeFrames: Int)
     private external fun nativeCreateOfflineSession(
         sampleRate: Int,
         tempoPercent: Float,

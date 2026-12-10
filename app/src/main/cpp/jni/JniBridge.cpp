@@ -174,6 +174,16 @@ Java_com_example_musicspeed_dsp_NativeAudioEngine_nativeSetEngineQualitySettings
     );
 }
 
+JNIEXPORT void JNICALL
+Java_com_example_musicspeed_dsp_NativeAudioEngine_nativeSetAudioBufferConfig(
+    JNIEnv* /*env*/,
+    jobject /*thiz*/,
+    jint latencyMode,
+    jint bufferSizeFrames
+) {
+    getEngine()->setAudioBufferConfig(latencyMode, bufferSizeFrames);
+}
+
 JNIEXPORT jint JNICALL
 Java_com_example_musicspeed_dsp_NativeAudioEngine_nativeRenderAudioBlock(
     JNIEnv* env, jobject /*thiz*/, jfloatArray outStereo, jint numFrames

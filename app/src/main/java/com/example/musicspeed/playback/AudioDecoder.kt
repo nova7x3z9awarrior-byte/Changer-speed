@@ -266,6 +266,8 @@ object AudioDecoder {
         onSeekReset: (actualTargetFrame: Long) -> Unit,
         onEofReached: () -> Unit
     ) = withContext(Dispatchers.IO) {
+        val prevPriority = runCatching { android.os.Process.getThreadPriority(android.os.Process.myTid()) }.getOrNull()
+        runCatching { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_AUDIO) }
         val uri = Uri.parse(uriString)
         val extractor = MediaExtractor()
         var pfd: ParcelFileDescriptor? = null
@@ -521,6 +523,9 @@ object AudioDecoder {
         } finally {
             runCatching { extractor.release() }
             runCatching { pfd?.close() }
+            if (prevPriority != null) {
+                runCatching { android.os.Process.setThreadPriority(prevPriority) }
+            }
         }
     }
 

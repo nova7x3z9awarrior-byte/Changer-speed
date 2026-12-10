@@ -42,6 +42,7 @@ fun MusicSpeedAppShell(
     val statusMsg by viewModel.statusMessage.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
+    val animationsEnabled = com.example.ui.theme.LocalStudioThemeExtras.current.uiAnimationsEnabled
 
     var isPlayerVisible by rememberSaveable { mutableStateOf(false) }
     var containerHeightPx by remember { mutableFloatStateOf(1800f) }
@@ -52,6 +53,10 @@ fun MusicSpeedAppShell(
     fun openPlayerSmoothly(velocityY: Float = 0f) {
         isPlayerVisible = true
         scope.launch {
+            if (!animationsEnabled) {
+                playerExpandProgress.snapTo(1f)
+                return@launch
+            }
             val initVel = (-velocityY / containerHeightPx.coerceAtLeast(600f)).coerceIn(-4f, 4f)
             playerExpandProgress.animateTo(
                 targetValue = 1f,
@@ -66,6 +71,11 @@ fun MusicSpeedAppShell(
 
     fun closePlayerSmoothly(velocityY: Float = 0f) {
         scope.launch {
+            if (!animationsEnabled) {
+                playerExpandProgress.snapTo(0f)
+                isPlayerVisible = false
+                return@launch
+            }
             val initVel = (-velocityY / containerHeightPx.coerceAtLeast(600f)).coerceIn(-4f, 4f)
             playerExpandProgress.animateTo(
                 targetValue = 0f,
@@ -128,28 +138,44 @@ fun MusicSpeedAppShell(
 
             composable<RouteSettings>(
                 enterTransition = {
-                    slideInHorizontally(
-                        animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing),
-                        initialOffsetX = { it / 3 }
-                    ) + fadeIn(tween(220))
+                    if (!animationsEnabled) {
+                        androidx.compose.animation.EnterTransition.None
+                    } else {
+                        slideInHorizontally(
+                            animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing),
+                            initialOffsetX = { it / 3 }
+                        ) + fadeIn(tween(220))
+                    }
                 },
                 exitTransition = {
-                    slideOutHorizontally(
-                        animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
-                        targetOffsetX = { it / 3 }
-                    ) + fadeOut(tween(180))
+                    if (!animationsEnabled) {
+                        androidx.compose.animation.ExitTransition.None
+                    } else {
+                        slideOutHorizontally(
+                            animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+                            targetOffsetX = { it / 3 }
+                        ) + fadeOut(tween(180))
+                    }
                 },
                 popEnterTransition = {
-                    slideInHorizontally(
-                        animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing),
-                        initialOffsetX = { -it / 4 }
-                    ) + fadeIn(tween(200))
+                    if (!animationsEnabled) {
+                        androidx.compose.animation.EnterTransition.None
+                    } else {
+                        slideInHorizontally(
+                            animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing),
+                            initialOffsetX = { -it / 4 }
+                        ) + fadeIn(tween(200))
+                    }
                 },
                 popExitTransition = {
-                    slideOutHorizontally(
-                        animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing),
-                        targetOffsetX = { it }
-                    ) + fadeOut(tween(200))
+                    if (!animationsEnabled) {
+                        androidx.compose.animation.ExitTransition.None
+                    } else {
+                        slideOutHorizontally(
+                            animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing),
+                            targetOffsetX = { it }
+                        ) + fadeOut(tween(200))
+                    }
                 }
             ) {
                 SettingsScreen(

@@ -15,6 +15,7 @@ import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import android.support.v4.media.MediaMetadataCompat
 import android.support.v4.media.session.MediaSessionCompat
 import android.support.v4.media.session.PlaybackStateCompat
@@ -51,6 +52,7 @@ class MusicPlaybackService : Service() {
     private lateinit var audioManager: AudioManager
     private var focusRequest: AudioFocusRequest? = null
     private var wasPlayingBeforeTransientLoss = false
+    private var wakeLock: PowerManager.WakeLock? = null
 
     private val noisyReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -85,6 +87,10 @@ class MusicPlaybackService : Service() {
         super.onCreate()
         createNotificationChannel()
         audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+        wakeLock = pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "MusicSpeed:PlaybackWakeLock")?.apply {
+            setReferenceCounted(false)
+        }
 
         mediaSession = MediaSessionCompat(this, "MusicSpeedSession").apply {
             setCallback(object : MediaSessionCompat.Callback() {
@@ -176,10 +182,24 @@ class MusicPlaybackService : Service() {
     override fun onDestroy() {
         artworkJob?.cancel()
         serviceScope.cancel()
+        updateWakeLock(false)
         runCatching { unregisterReceiver(noisyReceiver) }
         abandonAudioFocus()
         mediaSession.release()
         super.onDestroy()
+    }
+
+    private fun updateWakeLock(isPlaying: Boolean) {
+        val wl = wakeLock ?: return
+        runCatching {
+            if (isPlaying) {
+                if (!wl.isHeld) {
+                    wl.acquire(10L * 60L * 1000L)
+                }
+            } else if (wl.isHeld) {
+                wl.release()
+            }
+        }
     }
 
     private fun requestAudioFocus(): Boolean {
@@ -212,6 +232,8 @@ class MusicPlaybackService : Service() {
         positionMs: Long,
         speed: Float
     ) {
+        updateWakeLock(isPlaying)
+
         val pbState = PlaybackStateCompat.Builder()
             .setActions(
                 PlaybackStateCompat.ACTION_PLAY or
@@ -232,7 +254,6 @@ class MusicPlaybackService : Service() {
 
         val trackChanged = track?.id != lastNotifiedTrackId
         val playChanged = isPlaying != lastNotifiedPlaying
-        val now = android.os.SystemClock.elapsedRealtime()
 
         if (trackChanged) {
             if (track == null) {
@@ -275,10 +296,10 @@ class MusicPlaybackService : Service() {
             }
         }
 
-        if (trackChanged || playChanged || (now - lastNotifUpdateMs) >= 350L) {
+        if (trackChanged || playChanged) {
             lastNotifiedTrackId = track?.id
             lastNotifiedPlaying = isPlaying
-            lastNotifUpdateMs = now
+            lastNotifUpdateMs = android.os.SystemClock.elapsedRealtime()
             val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             val art = if (track?.id == lastArtTrackId) lastArtBitmap else null
             nm.notify(NOTIFICATION_ID, buildNotification(track, isPlaying, art))

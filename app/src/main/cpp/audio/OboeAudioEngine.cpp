@@ -6,6 +6,15 @@
 
 namespace musicspeed {
 
+inline int32_t when_latency_target(int mode, int32_t burst) {
+    if (mode == 0) {
+        return std::clamp(burst * 2, 512, 2048);
+    } else if (mode == 2) {
+        return std::clamp(burst * 6, 3072, 8192);
+    }
+    return std::clamp(burst * 4, 1536, 4096);
+}
+
 OboeAudioEngine::OboeAudioEngine() {
     ringBuf_.assign(static_cast<size_t>(kRingCapacityFrames) * 2, 0.0f);
     rawReadBuf_.assign(kMaxStagingFrames * 2, 0.0f);
@@ -19,15 +28,37 @@ OboeAudioEngine::~OboeAudioEngine() {
 }
 
 bool OboeAudioEngine::openStreamWithFallback(int preferredSampleRate, int framesPerBurst) {
+    const int mode = latencyMode_.load();
+    const int customFrames = configuredBufferFrames_.load();
+
     struct Attempt {
         oboe::AudioApi api;
         oboe::PerformanceMode perfMode;
     };
-    const Attempt attempts[] = {
-        {oboe::AudioApi::Unspecified, oboe::PerformanceMode::None},
-        {oboe::AudioApi::Unspecified, oboe::PerformanceMode::LowLatency},
-        {oboe::AudioApi::OpenSLES, oboe::PerformanceMode::None}
-    };
+
+    std::vector<Attempt> attempts;
+    if (mode == 0) {
+        // Low latency mode
+        attempts = {
+            {oboe::AudioApi::Unspecified, oboe::PerformanceMode::LowLatency},
+            {oboe::AudioApi::Unspecified, oboe::PerformanceMode::None},
+            {oboe::AudioApi::OpenSLES, oboe::PerformanceMode::None}
+        };
+    } else if (mode == 2) {
+        // Stable mode: prioritize larger power-saving / regular stream headroom to eliminate background xRuns
+        attempts = {
+            {oboe::AudioApi::Unspecified, oboe::PerformanceMode::PowerSaving},
+            {oboe::AudioApi::Unspecified, oboe::PerformanceMode::None},
+            {oboe::AudioApi::OpenSLES, oboe::PerformanceMode::None}
+        };
+    } else {
+        // Balanced mode
+        attempts = {
+            {oboe::AudioApi::Unspecified, oboe::PerformanceMode::None},
+            {oboe::AudioApi::Unspecified, oboe::PerformanceMode::PowerSaving},
+            {oboe::AudioApi::OpenSLES, oboe::PerformanceMode::None}
+        };
+    }
 
     for (const auto& attempt : attempts) {
         oboe::AudioStreamBuilder builder;
@@ -51,10 +82,11 @@ bool OboeAudioEngine::openStreamWithFallback(int preferredSampleRate, int frames
 
         std::shared_ptr<oboe::AudioStream> candidate;
         if (builder.openStream(candidate) == oboe::Result::OK && candidate) {
-            // Balance responsive seeking, xRun immunity, and full system Media loudness curve
             const int32_t burst = std::max(1, candidate->getFramesPerBurst());
             const int32_t cap = std::max(burst, candidate->getBufferCapacityInFrames());
-            const int32_t desired = std::min(cap, std::clamp(burst * 3, 1024, 4096));
+            const int32_t autoTarget = when_latency_target(mode, burst);
+            const int32_t requested = customFrames > 0 ? customFrames : autoTarget;
+            const int32_t desired = std::min(cap, std::max(burst * 2, requested));
             candidate->setBufferSizeInFrames(desired);
             stream_ = candidate;
             return true;
@@ -351,6 +383,11 @@ void OboeAudioEngine::setEngineQualitySettings(
     effects_.setNormalizationEnabled(normalizationEnabled);
     std::lock_guard<std::mutex> lock(dataMutex_);
     timePitch_.setQualityMode(qualityMode, smoothTransitions);
+}
+
+void OboeAudioEngine::setAudioBufferConfig(int latencyMode, int bufferSizeFrames) {
+    latencyMode_.store(std::clamp(latencyMode, 0, 2));
+    configuredBufferFrames_.store(std::max(0, bufferSizeFrames));
 }
 
 void OboeAudioEngine::applyPendingParams() {

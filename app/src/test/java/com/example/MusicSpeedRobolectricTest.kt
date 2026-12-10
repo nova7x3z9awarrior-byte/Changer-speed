@@ -22,11 +22,20 @@ import com.example.musicspeed.data.local.entity.PlaylistEntity
 import com.example.musicspeed.data.local.entity.PlaylistTrackEntity
 import com.example.musicspeed.data.local.entity.QueueItemEntity
 import com.example.musicspeed.data.local.entity.TrackEntity
+import com.example.musicspeed.data.datastore.AppSettings
+import com.example.musicspeed.data.datastore.SettingsRepository
+import com.example.musicspeed.domain.model.AccentColorOption
+import com.example.musicspeed.domain.model.AiProcessingMode
 import com.example.musicspeed.domain.model.AppThemeMode
+import com.example.musicspeed.domain.model.AudioBufferSize
+import com.example.musicspeed.domain.model.AudioLatencyMode
 import com.example.musicspeed.domain.model.AudioQualityMode
 import com.example.musicspeed.domain.model.BuiltInReverbPreset
+import com.example.musicspeed.domain.model.FontSizeScale
+import com.example.musicspeed.feature.AiModelEntry
 import com.example.musicspeed.feature.DrawerSection
 import com.example.musicspeed.feature.MainViewModel
+import com.example.musicspeed.feature.StorageUsageBreakdown
 import com.example.musicspeed.feature.library.DrawerMotionState
 import com.example.musicspeed.feature.library.HalfScreenNavigationOverlay
 import com.example.musicspeed.feature.library.TrackListBody
@@ -451,5 +460,146 @@ class MusicSpeedRobolectricTest {
         composeRule.onNodeWithTag("drawer_scrim").performClick()
         composeRule.waitForIdle()
         assertTrue(dismissed)
+    }
+
+    @Test
+    fun `settings backup JSON roundtrips new settings and clamps legacy or out-of-range inputs`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val repo = SettingsRepository(context)
+
+        val custom = AppSettings(
+            themeMode = AppThemeMode.BLACK,
+            accentColor = AccentColorOption.CYAN,
+            amoledBlackMode = true,
+            fontSizeScale = FontSizeScale.LARGE,
+            uiAnimationsEnabled = false,
+            sliderBarThicknessDp = 7f,
+            audioLatencyMode = AudioLatencyMode.STABLE,
+            audioBufferSize = AudioBufferSize.FRAMES_2048,
+            autoAudioQuality = true,
+            includedFolderPaths = setOf("Music/Practice"),
+            excludedFolderPaths = setOf("Notifications"),
+            autoLibraryScanEnabled = false,
+            aiProcessingMode = AiProcessingMode.CPU,
+            aiLowMemoryMode = true
+        )
+        val encoded = repo.encodeBackupJson(custom)
+        val decoded = repo.decodeBackupJson(encoded).getOrThrow()
+        assertEquals(custom, decoded)
+
+        val legacyJson = """{"tempoPercent":999.0,"pitchSemitones":-99.0,"sliderBarThicknessDp":12.0}"""
+        val sanitized = repo.decodeBackupJson(legacyJson).getOrThrow()
+        assertEquals(500f, sanitized.tempoPercent, 0.001f)
+        assertEquals(-24f, sanitized.pitchSemitones, 0.001f)
+        assertEquals(7f, sanitized.sliderBarThicknessDp, 0.001f)
+    }
+
+    @Test
+    fun `new settings controls, AI models, storage confirmation dialog, and backup triggers behave correctly`() {
+        var accent by mutableStateOf(AccentColorOption.VOLT_LIME)
+        var amoled by mutableStateOf(false)
+        var fontSize by mutableStateOf(FontSizeScale.MEDIUM)
+        var uiAnimations by mutableStateOf(true)
+        var latency by mutableStateOf(AudioLatencyMode.BALANCED)
+        var bufferSize by mutableStateOf(AudioBufferSize.AUTO)
+        var autoQuality by mutableStateOf(false)
+        var aiMode by mutableStateOf(AiProcessingMode.AUTOMATIC)
+        var clearedArtwork = false
+        var exportedBackup = false
+        var restoredBackup = false
+
+        composeRule.setContent {
+            MusicSpeedTheme(
+                accentColor = accent,
+                amoledBlackMode = amoled,
+                fontSizeScale = fontSize,
+                uiAnimationsEnabled = uiAnimations
+            ) {
+                SettingsScreenContent(
+                    currentTheme = AppThemeMode.BLACK,
+                    audioQualityMode = AudioQualityMode.BALANCED,
+                    smoothTransitions = true,
+                    limiterEnabled = true,
+                    totalTrackCount = 8,
+                    isScanning = false,
+                    hiddenTracks = emptyList(),
+                    onBack = {},
+                    onSelectTheme = {},
+                    onSelectQualityMode = {},
+                    onToggleSmoothTransitions = {},
+                    onToggleLimiter = {},
+                    onScanLibrary = {},
+                    onUnhideTrack = {},
+                    accentColor = accent,
+                    amoledBlackMode = amoled,
+                    fontSizeScale = fontSize,
+                    uiAnimationsEnabled = uiAnimations,
+                    onSelectAccentColor = { accent = it },
+                    onToggleAmoledBlackMode = { amoled = it },
+                    onSelectFontSizeScale = { fontSize = it },
+                    onToggleUiAnimations = { uiAnimations = it },
+                    audioLatencyMode = latency,
+                    audioBufferSize = bufferSize,
+                    autoAudioQuality = autoQuality,
+                    onSelectAudioLatencyMode = { latency = it },
+                    onSelectAudioBufferSize = { bufferSize = it },
+                    onToggleAutoAudioQuality = { autoQuality = it },
+                    aiProcessingMode = aiMode,
+                    isNnapiSupported = true,
+                    aiModels = listOf(AiModelEntry("demucs_v4.onnx", "/tmp/demucs_v4.onnx", 1024L * 1024L)),
+                    onSelectAiProcessingMode = { aiMode = it },
+                    storageUsage = StorageUsageBreakdown(artworkCacheBytes = 4096L, waveformCacheBytes = 2048L, tempFilesBytes = 1024L),
+                    onClearArtworkCache = { clearedArtwork = true },
+                    onExportBackup = { exportedBackup = true },
+                    onImportBackup = { restoredBackup = true }
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("settings_latency_stable").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        assertEquals(AudioLatencyMode.STABLE, latency)
+
+        composeRule.onNodeWithTag("settings_buffer_frames_2048").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        assertEquals(AudioBufferSize.FRAMES_2048, bufferSize)
+
+        composeRule.onNodeWithTag("settings_auto_quality_switch").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        assertTrue(autoQuality)
+
+        composeRule.onNodeWithTag("settings_accent_cyan").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        assertEquals(AccentColorOption.CYAN, accent)
+
+        composeRule.onNodeWithTag("settings_amoled_switch").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        assertTrue(amoled)
+
+        composeRule.onNodeWithTag("settings_font_size_large").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        assertEquals(FontSizeScale.LARGE, fontSize)
+
+        composeRule.onNodeWithTag("settings_ui_animations_switch").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        assertFalse(uiAnimations)
+
+        composeRule.onNodeWithTag("settings_ai_mode_cpu").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        assertEquals(AiProcessingMode.CPU, aiMode)
+
+        composeRule.onNodeWithTag("settings_clear_artwork_cache").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("confirm_clear_cache_dialog").assertExists()
+        composeRule.onNodeWithTag("confirm_clear_cache_button").performClick()
+        composeRule.waitForIdle()
+        assertTrue(clearedArtwork)
+
+        composeRule.onNodeWithTag("settings_export_backup_button").performScrollTo().performClick()
+        composeRule.onNodeWithTag("settings_import_backup_button").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        assertTrue(exportedBackup)
+        assertTrue(restoredBackup)
     }
 }

@@ -15,6 +15,7 @@ import com.example.musicspeed.data.datastore.SettingsRepository
 import com.example.musicspeed.data.local.entity.TrackEntity
 import com.example.musicspeed.data.repository.MusicRepository
 import com.example.musicspeed.domain.model.AudioProcessingState
+import com.example.musicspeed.domain.model.AudioQualityMode
 import com.example.musicspeed.domain.model.PlaybackMode
 import com.example.musicspeed.domain.model.StopPlayingAtOption
 import com.example.musicspeed.dsp.NativeAudioEngine
@@ -157,14 +158,44 @@ class PlaybackCoordinator(
             settingsRepo.settingsFlow.drop(1).collect { s ->
                 val engineChanged =
                     s.audioQualityMode != currentSettings.audioQualityMode ||
+                    s.autoAudioQuality != currentSettings.autoAudioQuality ||
                     s.smoothTransitions != currentSettings.smoothTransitions ||
                     s.limiterEnabled != currentSettings.limiterEnabled ||
                     s.loudnessNormalizationEnabled != currentSettings.loudnessNormalizationEnabled
+                val bufferChanged =
+                    s.audioLatencyMode != currentSettings.audioLatencyMode ||
+                    s.audioBufferSize != currentSettings.audioBufferSize
                 currentSettings = s
-                if (engineChanged && isNativeSessionInitialized) {
-                    pushEngineQualityToNative(s)
+                if (isNativeSessionInitialized) {
+                    if (engineChanged) {
+                        pushEngineQualityToNative(s)
+                    }
+                    if (bufferChanged) {
+                        NativeAudioEngine.setAudioBufferConfig(
+                            s.audioLatencyMode.nativeMode,
+                            s.audioBufferSize.frames
+                        )
+                        if (!usingAudioTrackFallback && _uiState.value.currentTrack != null) {
+                            val wasPlaying = _uiState.value.isPlaying
+                            val reopened = withContext(Dispatchers.IO) {
+                                NativeAudioEngine.init(NativeAudioEngine.getStreamSampleRate(), 0)
+                            }
+                            if (reopened && wasPlaying) {
+                                NativeAudioEngine.play(allowWithoutOboe = false)
+                            }
+                        }
+                    }
                 }
             }
+        }
+    }
+
+    fun resolveEffectiveQualityMode(s: AppSettings = currentSettings): AudioQualityMode {
+        if (!s.autoAudioQuality) return s.audioQualityMode
+        return when {
+            hardwareSpec.isLowRamDevice -> AudioQualityMode.POWER_SAVING
+            hardwareSpec.cpuCores >= 6 && hardwareSpec.memoryClassMb >= 256 -> AudioQualityMode.HIGH_FIDELITY
+            else -> AudioQualityMode.BALANCED
         }
     }
 
@@ -327,8 +358,12 @@ class PlaybackCoordinator(
                     ensureActive()
                     if (loadGeneration.get() != myGen) return@withLock
 
-                    // 2. Initialize Oboe stream first (preferring native device sample rate)
+                    // 2. Push latency/buffer config and initialize Oboe stream (preferring native device sample rate)
                     val oboeReady = withContext(Dispatchers.IO) {
+                        NativeAudioEngine.setAudioBufferConfig(
+                            currentSettings.audioLatencyMode.nativeMode,
+                            currentSettings.audioBufferSize.frames
+                        )
                         NativeAudioEngine.init(0, 0)
                     }
                     isNativeSessionInitialized = true
@@ -440,9 +475,6 @@ class PlaybackCoordinator(
                     } else {
                         notifyService()
                     }
-
-                    // 6. Generate/load real waveform bars asynchronously without blocking playback
-                    launchWaveformLoad(track, myGen)
                 } catch (ce: CancellationException) {
                     throw ce
                 } catch (t: Throwable) {
@@ -752,12 +784,23 @@ class PlaybackCoordinator(
         }
     }
 
+    private fun filterAllowedTracks(tracks: List<TrackEntity>, hiddenIds: Set<String>): List<TrackEntity> {
+        val inc = currentSettings.includedFolderPaths
+        val exc = currentSettings.excludedFolderPaths
+        return tracks.filter { track ->
+            if (track.id in hiddenIds) return@filter false
+            val key = track.folderPath.ifBlank { track.folderName.ifBlank { "Internal Audio" } }
+            if (inc.isNotEmpty() && key !in inc) return@filter false
+            key !in exc
+        }
+    }
+
     fun skipToNext(fromAutoFinish: Boolean = false) {
         scope.launch {
             val queue = repository.queueItems.first()
             val allTracks = repository.allTracks.first()
             val hiddenIds = repository.hiddenTrackIds.first().toSet()
-            val visibleTracks = allTracks.filterNot { it.id in hiddenIds }
+            val visibleTracks = filterAllowedTracks(allTracks, hiddenIds)
             val visibleIds = visibleTracks.map { it.id }.toSet()
 
             val orderedIds = when {
@@ -800,7 +843,7 @@ class PlaybackCoordinator(
             val queue = repository.queueItems.first()
             val allTracks = repository.allTracks.first()
             val hiddenIds = repository.hiddenTrackIds.first().toSet()
-            val visibleTracks = allTracks.filterNot { it.id in hiddenIds }
+            val visibleTracks = filterAllowedTracks(allTracks, hiddenIds)
             val visibleIds = visibleTracks.map { it.id }.toSet()
 
             val orderedIds = when {
@@ -873,7 +916,7 @@ class PlaybackCoordinator(
 
     private fun pushEngineQualityToNative(s: AppSettings) {
         NativeAudioEngine.setEngineQualitySettings(
-            qualityMode = s.audioQualityMode.nativeMode,
+            qualityMode = resolveEffectiveQualityMode(s).nativeMode,
             smoothTransitions = s.smoothTransitions,
             limiterEnabled = s.limiterEnabled,
             normalizationEnabled = s.loudnessNormalizationEnabled

@@ -52,6 +52,8 @@ import com.example.musicspeed.feature.LibraryTab
 import com.example.musicspeed.feature.MainViewModel
 import com.example.musicspeed.feature.MediaGroup
 import com.example.musicspeed.playback.MiniPlayerState
+import com.example.ui.theme.ChakraPetchFontFamily
+import com.example.ui.theme.LocalStudioThemeExtras
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -92,13 +94,19 @@ fun LibraryScreen(
 
     val drawerMotion = remember { DrawerMotionState(initialOpen = false) }
     val activeTabState by rememberUpdatedState(activeTab)
+    val extras = LocalStudioThemeExtras.current
+    val animEnabled by rememberUpdatedState(settings.uiAnimationsEnabled)
 
     fun openDrawerSmoothly(velocityX: Float = 0f) {
-        scope.launch { drawerMotion.settleTo(open = true, velocityX = velocityX) }
+        scope.launch {
+            drawerMotion.settleTo(open = true, velocityX = velocityX, animate = animEnabled)
+        }
     }
 
     fun closeDrawerSmoothly(velocityX: Float = 0f) {
-        scope.launch { drawerMotion.settleTo(open = false, velocityX = velocityX) }
+        scope.launch {
+            drawerMotion.settleTo(open = false, velocityX = velocityX, animate = animEnabled)
+        }
     }
 
     var isSearchVisible by remember { mutableStateOf(false) }
@@ -150,12 +158,20 @@ fun LibraryScreen(
     }
 
     // Sync ViewModel activeTab (e.g., tab click or Drawer "Playlists") -> pager page
-    LaunchedEffect(activeTab) {
+    LaunchedEffect(activeTab, settings.uiAnimationsEnabled) {
         if (!pagerState.isScrollInProgress && pagerState.currentPage != activeTab.ordinal) {
-            pagerState.animateScrollToPage(activeTab.ordinal)
+            if (settings.uiAnimationsEnabled) {
+                pagerState.animateScrollToPage(activeTab.ordinal)
+            } else {
+                pagerState.scrollToPage(activeTab.ordinal)
+            }
         }
         val approxTabPx = (activeTab.ordinal * 210).coerceAtLeast(0)
-        tabScrollState.animateScrollTo((approxTabPx - 140).coerceAtLeast(0))
+        if (settings.uiAnimationsEnabled) {
+            tabScrollState.animateScrollTo((approxTabPx - 140).coerceAtLeast(0))
+        } else {
+            tabScrollState.scrollTo((approxTabPx - 140).coerceAtLeast(0))
+        }
     }
 
     val shareTrackAction = remember(viewModel, context) {
@@ -314,7 +330,8 @@ fun LibraryScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(56.dp)
+                        .height(58.dp)
+                        .background(extras.barBg)
                         .padding(horizontal = 4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -331,11 +348,15 @@ fun LibraryScreen(
 
                     Text(
                         text = if (drawerSection == DrawerSection.FOLDERS) "Folders" else "Library",
-                        style = MaterialTheme.typography.titleLarge.copy(fontSize = 21.sp, fontWeight = FontWeight.Normal),
+                        style = MaterialTheme.typography.titleLarge.copy(
+                            fontFamily = ChakraPetchFontFamily,
+                            fontSize = (20f * extras.fontSizeScale).sp,
+                            fontWeight = FontWeight.SemiBold
+                        ),
                         color = MaterialTheme.colorScheme.onBackground,
                         modifier = Modifier
                             .weight(1f)
-                            .padding(start = 8.dp)
+                            .padding(start = 6.dp)
                     )
 
                     IconButton(
@@ -389,6 +410,14 @@ fun LibraryScreen(
                                 }
                             )
                             DropdownMenuItem(
+                                text = { Text("Audio Recorder") },
+                                leadingIcon = { Icon(Icons.Rounded.Mic, contentDescription = null) },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    showRecorderSheet = true
+                                }
+                            )
+                            DropdownMenuItem(
                                 text = { Text("Settings") },
                                 leadingIcon = { Icon(Icons.Rounded.Settings, contentDescription = null) },
                                 onClick = {
@@ -420,7 +449,10 @@ fun LibraryScreen(
                         selectedPlaylistId = null
                         showingFavorites = false
                         viewModel.setLibraryTab(tab)
-                        scope.launch { pagerState.animateScrollToPage(index) }
+                        scope.launch {
+                            if (animEnabled) pagerState.animateScrollToPage(index)
+                            else pagerState.scrollToPage(index)
+                        }
                     }
                 )
                 HorizontalDivider(color = MaterialTheme.colorScheme.outline)
@@ -675,17 +707,17 @@ fun LibraryScreen(
             )
         }
 
-        // Responsive 44dp left-edge hot-zone when drawer is closed: locks only rightward horizontal
-        // swipes so vertical list scrolling and leftward pager swipes inside the margin are never blocked.
+        // Responsive 36dp left-edge hot-zone when drawer is closed: captures rightward edge swipes
+        // cleanly ahead of HorizontalPager while letting taps & vertical scrolls pass through.
         if (!drawerMotion.isVisible) {
             Box(
                 modifier = Modifier
                     .align(Alignment.CenterStart)
-                    .padding(top = 56.dp, bottom = 68.dp)
+                    .padding(top = 58.dp, bottom = 70.dp)
                     .fillMaxHeight()
-                    .width(44.dp)
+                    .width(36.dp)
                     .pointerInput(Unit) {
-                        val touchSlop = viewConfiguration.touchSlop * 0.55f
+                        val touchSlop = viewConfiguration.touchSlop * 0.42f
                         val velocityTracker = VelocityTracker()
                         awaitEachGesture {
                             val down = awaitFirstDown(requireUnconsumed = false)
@@ -706,7 +738,7 @@ fun LibraryScreen(
                                 if (!change.pressed) {
                                     if (locked) {
                                         val velX = velocityTracker.calculateVelocity().x
-                                        if (drawerMotion.currentProgress() > 0.16f || velX > 340f) {
+                                        if (drawerMotion.currentProgress() > 0.12f || velX > 260f) {
                                             openDrawerSmoothly(velX)
                                         } else {
                                             closeDrawerSmoothly(velX)
@@ -721,7 +753,7 @@ fun LibraryScreen(
 
                                 if (!locked) {
                                     if (abs(totalDx) > touchSlop || abs(totalDy) > touchSlop) {
-                                        if (totalDx > 0f && totalDx > abs(totalDy) * 1.1f) {
+                                        if (totalDx > 0f && totalDx > abs(totalDy) * 0.9f) {
                                             locked = true
                                             change.consume()
                                             velocityTracker.addPosition(change.uptimeMillis, change.position)
@@ -893,13 +925,15 @@ private fun LibraryTabStrip(
     onSelectTab: (Int, LibraryTab) -> Unit
 ) {
     val primaryColor = MaterialTheme.colorScheme.primary
-    val inactiveColor = MaterialTheme.colorScheme.onBackground
+    val inactiveColor = MaterialTheme.colorScheme.onSurfaceVariant
+    val extras = LocalStudioThemeExtras.current
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .background(extras.barBg)
             .horizontalScroll(tabScrollState)
-            .padding(horizontal = 6.dp),
+            .padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         LibraryTab.entries.forEachIndexed { index, tab ->
@@ -910,21 +944,23 @@ private fun LibraryTabStrip(
                 }
             }
             val selected = selectionFraction > 0.5f
+            val displayLabel = if (tab == LibraryTab.OTHER_AUDIO) "Other" else tab.label
 
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 modifier = Modifier
-                    .defaultMinSize(minWidth = 76.dp, minHeight = 48.dp)
+                    .defaultMinSize(minWidth = 70.dp, minHeight = 48.dp)
                     .clickable { onSelectTab(index, tab) }
                     .padding(horizontal = 10.dp)
                     .testTag("tab_${tab.name.lowercase()}")
             ) {
                 Box(modifier = Modifier.height(44.dp), contentAlignment = Alignment.Center) {
                     Text(
-                        text = tab.label,
+                        text = displayLabel,
                         style = MaterialTheme.typography.titleSmall.copy(
-                            fontSize = 14.sp,
-                            fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal
+                            fontFamily = ChakraPetchFontFamily,
+                            fontSize = (14.5f * extras.fontSizeScale).sp,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
                         ),
                         color = lerp(inactiveColor, primaryColor, selectionFraction),
                         maxLines = 1
@@ -932,11 +968,11 @@ private fun LibraryTabStrip(
                 }
                 Box(
                     modifier = Modifier
-                        .width((36f * selectionFraction).dp)
+                        .width((32f * selectionFraction).dp)
                         .height(3.dp)
                         .background(
                             color = primaryColor.copy(alpha = selectionFraction),
-                            shape = RoundedCornerShape(topStart = 3.dp, topEnd = 3.dp)
+                            shape = RoundedCornerShape(3.dp)
                         )
                 )
             }
@@ -952,6 +988,12 @@ private fun LibraryMiniPlayerSection(
     onDragPlayerOpenEnd: ((Boolean, Float) -> Unit)?
 ) {
     val miniPlayer by viewModel.miniPlayerState.collectAsStateWithLifecycle()
+    val positionMs by viewModel.playerPositionMs.collectAsStateWithLifecycle()
+    val dspPair by remember(viewModel) {
+        viewModel.playerState
+            .map { Triple(it.durationMs, it.dspState.tempoPercent, it.dspState.pitchSemitones) }
+            .distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = Triple(0L, 100f, 0f))
 
     miniPlayer.loadError?.let { err ->
         Surface(
@@ -982,7 +1024,11 @@ private fun LibraryMiniPlayerSection(
             onOpenPlayer = onOpenPlayer,
             onTogglePlay = viewModel.coordinator::togglePlayPause,
             onDragOpenDelta = onDragPlayerOpenDelta,
-            onDragOpenEnd = onDragPlayerOpenEnd
+            onDragOpenEnd = onDragPlayerOpenEnd,
+            positionMs = positionMs,
+            durationMs = dspPair.first,
+            tempoPercent = dspPair.second,
+            pitchSemitones = dspPair.third
         )
     } else {
         Spacer(modifier = Modifier.navigationBarsPadding())

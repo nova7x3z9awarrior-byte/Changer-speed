@@ -26,7 +26,14 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val settings by viewModel.settings.collectAsStateWithLifecycle()
-            MusicSpeedTheme(themeMode = settings.themeMode) {
+            MusicSpeedTheme(
+                themeMode = settings.themeMode,
+                accentColor = settings.accentColor,
+                amoledBlackMode = settings.amoledBlackMode,
+                fontSizeScale = settings.fontSizeScale,
+                uiAnimationsEnabled = settings.uiAnimationsEnabled,
+                sliderBarThicknessDp = settings.sliderBarThicknessDp
+            ) {
                 MusicSpeedAppShell(viewModel = viewModel)
             }
         }

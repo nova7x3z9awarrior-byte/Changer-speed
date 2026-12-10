@@ -1,9 +1,16 @@
 package com.example.musicspeed.core.ui
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -14,24 +21,37 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.ui.theme.ChakraPetchFontFamily
+import com.example.ui.theme.LocalStudioThemeExtras
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.round
 
 /**
- * Clean vertical bar waveform visualization supporting tap-to-seek and horizontal swipe/drag scrubbing.
+ * Legacy vertical waveform canvas retained only if needed by standalone utilities;
+ * no longer mounted in PlayerScreen.
  */
 @Composable
 fun WaveformBarView(
@@ -127,12 +147,215 @@ fun WaveformBarView(
 }
 
 /**
- * Compact screenshot-matched slider row for Tempo and Pitch:
- * Row 1: [Label]     [Blue Value (tap for manual entry)]     [Reset icon]
- * Row 2: [ - ]       [---------●---------]                   [ + ]
- *
- * Supports an optional [centerValue] so non-linear ranges like Tempo (15%..500% with 100% default)
- * place their default thumb at exact 50% center, aligned parallel with Pitch (+0.00).
+ * Sleek studio track slider matching the Music Speed Changer HTML layout:
+ * configurable track thickness (3dp / 5dp / 7dp), optional center neutral tick,
+ * bidirectional or start-aligned accent fill bar, and bordered circular dot thumb.
+ */
+@Composable
+fun StudioSleekTrackSlider(
+    fraction: Float,
+    onFractionChange: (Float) -> Unit,
+    modifier: Modifier = Modifier,
+    onChangeFinished: (() -> Unit)? = null,
+    centerFraction: Float? = null,
+    trackThicknessDp: Float = LocalStudioThemeExtras.current.sliderBarThicknessDp,
+    accentColor: Color = MaterialTheme.colorScheme.primary,
+    accentHoverColor: Color = LocalStudioThemeExtras.current.accentHover,
+    trackColor: Color = LocalStudioThemeExtras.current.trackBg,
+    thumbRingColor: Color = MaterialTheme.colorScheme.background,
+    tickColor: Color = Color(0xFF46505E)
+) {
+    val clampedFraction = fraction.coerceIn(0f, 1f)
+    val latestOnChange by rememberUpdatedState(onFractionChange)
+    val latestOnFinished by rememberUpdatedState(onChangeFinished)
+    var isDragging by remember { mutableStateOf(false) }
+
+    Canvas(
+        modifier = modifier
+            .height(36.dp)
+            .semantics(mergeDescendants = true) {
+                progressBarRangeInfo = androidx.compose.ui.semantics.ProgressBarRangeInfo(
+                    current = clampedFraction,
+                    range = 0f..1f
+                )
+                setProgress { target ->
+                    latestOnChange(target.coerceIn(0f, 1f))
+                    latestOnFinished?.invoke()
+                    true
+                }
+            }
+            .pointerInput(Unit) {
+                detectTapGestures { offset ->
+                    val w = size.width.toFloat().coerceAtLeast(1f)
+                    val pad = 8.dp.toPx()
+                    val usable = (w - pad * 2f).coerceAtLeast(1f)
+                    val f = ((offset.x - pad) / usable).coerceIn(0f, 1f)
+                    latestOnChange(f)
+                    latestOnFinished?.invoke()
+                }
+            }
+            .pointerInput(Unit) {
+                detectHorizontalDragGestures(
+                    onDragStart = { startOffset ->
+                        isDragging = true
+                        val w = size.width.toFloat().coerceAtLeast(1f)
+                        val pad = 8.dp.toPx()
+                        val usable = (w - pad * 2f).coerceAtLeast(1f)
+                        val f = ((startOffset.x - pad) / usable).coerceIn(0f, 1f)
+                        latestOnChange(f)
+                    },
+                    onDragEnd = {
+                        isDragging = false
+                        latestOnFinished?.invoke()
+                    },
+                    onDragCancel = {
+                        isDragging = false
+                        latestOnFinished?.invoke()
+                    },
+                    onHorizontalDrag = { change, _ ->
+                        change.consume()
+                        val w = size.width.toFloat().coerceAtLeast(1f)
+                        val pad = 8.dp.toPx()
+                        val usable = (w - pad * 2f).coerceAtLeast(1f)
+                        val f = ((change.position.x - pad) / usable).coerceIn(0f, 1f)
+                        latestOnChange(f)
+                    }
+                )
+            }
+    ) {
+        val padPx = 8.dp.toPx()
+        val usableW = (size.width - padPx * 2f).coerceAtLeast(1f)
+        val centerY = size.height * 0.5f
+        val barH = (trackThicknessDp + if (isDragging) 1f else 0f).dp.toPx()
+        val trackTop = centerY - barH * 0.5f
+        val trackCorner = CornerRadius(barH * 0.5f, barH * 0.5f)
+
+        // Base inactive track
+        drawRoundRect(
+            color = trackColor,
+            topLeft = Offset(padPx, trackTop),
+            size = Size(usableW, barH),
+            cornerRadius = trackCorner
+        )
+
+        // Optional neutral center tick
+        if (centerFraction != null) {
+            val tickX = padPx + centerFraction.coerceIn(0f, 1f) * usableW
+            val tickW = 2.dp.toPx()
+            val tickH = 11.dp.toPx()
+            drawRoundRect(
+                color = tickColor,
+                topLeft = Offset(tickX - tickW * 0.5f, centerY - tickH * 0.5f),
+                size = Size(tickW, tickH),
+                cornerRadius = CornerRadius(tickW * 0.5f, tickW * 0.5f)
+            )
+        }
+
+        // Accent fill bar (center-out when centerFraction != null, otherwise start-aligned)
+        val fillStartFrac = if (centerFraction != null) {
+            min(centerFraction, clampedFraction)
+        } else {
+            0f
+        }
+        val fillEndFrac = if (centerFraction != null) {
+            max(centerFraction, clampedFraction)
+        } else {
+            clampedFraction
+        }
+        val fillLeft = padPx + fillStartFrac * usableW
+        val fillWidth = (fillEndFrac - fillStartFrac) * usableW
+        if (fillWidth > 0.5f) {
+            drawRoundRect(
+                color = accentColor,
+                topLeft = Offset(fillLeft, trackTop),
+                size = Size(fillWidth, barH),
+                cornerRadius = trackCorner
+            )
+        }
+
+        // Thumb dot with clean contrast ring
+        val thumbX = padPx + clampedFraction * usableW
+        val thumbRadius = (if (isDragging) 9.dp else 8.dp).toPx()
+        val ringWidth = 2.5.dp.toPx()
+        drawCircle(
+            color = if (isDragging) accentHoverColor else accentColor,
+            radius = thumbRadius,
+            center = Offset(thumbX, centerY)
+        )
+        drawCircle(
+            color = thumbRingColor,
+            radius = thumbRadius,
+            center = Offset(thumbX, centerY),
+            style = Stroke(width = ringWidth)
+        )
+    }
+}
+
+/**
+ * Custom rounded-square studio switch matching the Reverb switch in the mockup.
+ */
+@Composable
+fun StudioSquareSwitch(
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val extras = LocalStudioThemeExtras.current
+    val animEnabled = extras.uiAnimationsEnabled
+    val trackFill by animateColorAsState(
+        targetValue = if (checked) MaterialTheme.colorScheme.primary else extras.trackBg,
+        animationSpec = tween(durationMillis = if (animEnabled) 180 else 0),
+        label = "switch_fill"
+    )
+    val borderColor by animateColorAsState(
+        targetValue = if (checked) MaterialTheme.colorScheme.primary else Color(0xFF48525E),
+        animationSpec = tween(durationMillis = if (animEnabled) 180 else 0),
+        label = "switch_border"
+    )
+    val knobColor by animateColorAsState(
+        targetValue = if (checked) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+        animationSpec = tween(durationMillis = if (animEnabled) 180 else 0),
+        label = "switch_knob"
+    )
+    val knobOffset: Dp by animateDpAsState(
+        targetValue = if (checked) 25.dp else 4.dp,
+        animationSpec = tween(durationMillis = if (animEnabled) 180 else 0),
+        label = "switch_offset"
+    )
+
+    Box(
+        contentAlignment = Alignment.CenterStart,
+        modifier = modifier
+            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+            .toggleable(
+                value = checked,
+                role = Role.Switch,
+                onValueChange = onCheckedChange
+            )
+    ) {
+        Box(
+            modifier = Modifier
+                .size(width = 48.dp, height = 28.dp)
+                .clip(RoundedCornerShape(9.dp))
+                .background(trackFill)
+                .border(2.dp, borderColor, RoundedCornerShape(9.dp)),
+            contentAlignment = Alignment.CenterStart
+        ) {
+            Box(
+                modifier = Modifier
+                    .offset(x = knobOffset)
+                    .size(18.dp)
+                    .clip(RoundedCornerShape(5.dp))
+                    .background(knobColor)
+            )
+        }
+    }
+}
+
+/**
+ * Flat studio slider row for Tempo, Pitch, and Reverb parameters:
+ * Row 1: [Label]     [Accent Chakra Petch Value (tap for manual entry)]     [Reset icon]
+ * Row 2: [ - ]       [---------●---------]                                  [ + ]
  */
 @Composable
 fun CompactEffectSliderRow(
@@ -159,6 +382,8 @@ fun CompactEffectSliderRow(
     val latestValue by rememberUpdatedState(value)
     val latestOnChange by rememberUpdatedState(onValueChange)
     val scope = rememberCoroutineScope()
+    val extras = LocalStudioThemeExtras.current
+    val fontScale = extras.fontSizeScale
 
     val mutedGray = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f)
     val accentColor = if (isActiveTint) MaterialTheme.colorScheme.primary else mutedGray
@@ -167,11 +392,11 @@ fun CompactEffectSliderRow(
     } else {
         mutedGray
     }
-    val activeTrackColor = if (activeTrackHighlight) {
-        if (isActiveTint) MaterialTheme.colorScheme.primary.copy(alpha = 0.72f)
-        else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.42f)
+    val fillAccent = if (activeTrackHighlight) {
+        if (isActiveTint) MaterialTheme.colorScheme.primary.copy(alpha = 0.85f)
+        else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
     } else {
-        MaterialTheme.colorScheme.surfaceVariant
+        MaterialTheme.colorScheme.primary
     }
 
     fun valueToSliderFraction(v: Float): Float {
@@ -204,8 +429,8 @@ fun CompactEffectSliderRow(
         modifier = modifier
             .fillMaxWidth()
             .padding(
-                horizontal = 16.dp,
-                vertical = if (compactVertical) 1.dp else 4.dp
+                horizontal = 18.dp,
+                vertical = if (compactVertical) 2.dp else 10.dp
             )
     ) {
         if (showResetButton) {
@@ -215,7 +440,12 @@ fun CompactEffectSliderRow(
             ) {
                 Text(
                     text = label,
-                    style = MaterialTheme.typography.titleMedium.copy(fontSize = 16.sp, fontWeight = FontWeight.Medium),
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        fontFamily = ChakraPetchFontFamily,
+                        fontSize = (17f * fontScale).sp,
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 0.35.sp
+                    ),
                     color = labelColor,
                     modifier = Modifier.weight(1f)
                 )
@@ -227,7 +457,12 @@ fun CompactEffectSliderRow(
                 ) {
                     Text(
                         text = formattedValue,
-                        style = MaterialTheme.typography.titleMedium.copy(fontSize = 16.sp, fontWeight = FontWeight.Medium),
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontFamily = ChakraPetchFontFamily,
+                            fontSize = (17f * fontScale).sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFeatureSettings = "tnum"
+                        ),
                         color = accentColor
                     )
                 }
@@ -244,7 +479,8 @@ fun CompactEffectSliderRow(
                         Icon(
                             imageVector = Icons.Rounded.Refresh,
                             contentDescription = "Reset $label",
-                            tint = MaterialTheme.colorScheme.onBackground
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(19.dp)
                         )
                     }
                 }
@@ -259,12 +495,21 @@ fun CompactEffectSliderRow(
             ) {
                 Text(
                     text = label,
-                    style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.5.sp, fontWeight = FontWeight.Normal),
+                    style = MaterialTheme.typography.bodyLarge.copy(
+                        fontFamily = ChakraPetchFontFamily,
+                        fontSize = (14.5f * fontScale).sp,
+                        fontWeight = FontWeight.Medium
+                    ),
                     color = labelColor
                 )
                 Text(
                     text = formattedValue,
-                    style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.5.sp, fontWeight = FontWeight.Normal),
+                    style = MaterialTheme.typography.bodyLarge.copy(
+                        fontFamily = ChakraPetchFontFamily,
+                        fontSize = (14.5f * fontScale).sp,
+                        fontWeight = FontWeight.SemiBold,
+                        fontFeatureSettings = "tnum"
+                    ),
                     color = accentColor,
                     modifier = Modifier.testTag("${testTagPrefix}_value_label")
                 )
@@ -274,7 +519,7 @@ fun CompactEffectSliderRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(if (compactVertical) 44.dp else 48.dp),
+                .height(if (compactVertical) 42.dp else 46.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             StepRepeatIconButton(
@@ -287,17 +532,16 @@ fun CompactEffectSliderRow(
                 scope = scope
             )
 
-            Slider(
-                value = valueToSliderFraction(value),
-                onValueChange = { frac ->
+            StudioSleekTrackSlider(
+                fraction = valueToSliderFraction(value),
+                onFractionChange = { frac ->
                     latestOnChange(sliderFractionToValue(frac).coerceIn(minValue, maxValue))
                 },
-                valueRange = 0f..1f,
-                colors = SliderDefaults.colors(
-                    thumbColor = accentColor,
-                    activeTrackColor = activeTrackColor,
-                    inactiveTrackColor = MaterialTheme.colorScheme.surfaceVariant
-                ),
+                centerFraction = if (centerValue != null) 0.5f else null,
+                accentColor = fillAccent,
+                accentHoverColor = if (isActiveTint) extras.accentHover else fillAccent,
+                trackColor = extras.trackBg,
+                thumbRingColor = MaterialTheme.colorScheme.background,
                 modifier = Modifier
                     .weight(1f)
                     .padding(horizontal = 4.dp)

@@ -37,6 +37,8 @@ import androidx.compose.ui.unit.sp
 import com.example.musicspeed.core.ui.TrackArtworkBox
 import com.example.musicspeed.feature.DrawerSection
 import com.example.musicspeed.playback.MiniPlayerState
+import com.example.ui.theme.ChakraPetchFontFamily
+import com.example.ui.theme.LocalStudioThemeExtras
 import kotlin.math.abs
 
 /**
@@ -73,9 +75,14 @@ class DrawerMotionState(
         dragFraction = (base + dx / width).coerceIn(0f, 1f)
     }
 
-    suspend fun settleTo(open: Boolean, velocityX: Float = 0f) {
+    suspend fun settleTo(open: Boolean, velocityX: Float = 0f, animate: Boolean = true) {
         val current = currentProgress().coerceIn(0f, 1f)
         dragFraction = Float.NaN
+        if (!animate) {
+            isVisible = open
+            animatable.snapTo(if (open) 1f else 0f)
+            return
+        }
         if (abs(animatable.value - current) > 0.0005f) {
             animatable.snapTo(current)
         }
@@ -206,7 +213,8 @@ fun HalfScreenNavigationOverlay(
                 .testTag("drawer_scrim")
         )
 
-        val drawerSurface = MaterialTheme.colorScheme.surface
+        val extras = LocalStudioThemeExtras.current
+        val drawerSurface = extras.drawerBg
         val track = miniPlayer.currentTrack
 
         Row(
@@ -350,17 +358,20 @@ fun HalfScreenNavigationOverlay(
                         Text(
                             text = track?.title ?: "Music Speed",
                             style = MaterialTheme.typography.titleMedium.copy(
-                                fontSize = 15.5.sp,
-                                fontWeight = FontWeight.SemiBold
+                                fontFamily = if (track == null) ChakraPetchFontFamily else MaterialTheme.typography.titleMedium.fontFamily,
+                                fontSize = (16f * extras.fontSizeScale).sp,
+                                fontWeight = if (track == null) FontWeight.Bold else FontWeight.SemiBold
                             ),
-                            color = MaterialTheme.colorScheme.onSurface,
+                            color = if (track == null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.testTag("drawer_header_title")
                         )
                         Text(
                             text = track?.artist?.ifBlank { "<unknown artist>" } ?: "No song selected",
-                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp),
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                fontSize = (12.5f * extras.fontSizeScale).sp
+                            ),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -487,9 +498,10 @@ private fun DrawerMenuRow(
     testTag: String,
     onClick: () -> Unit
 ) {
+    val extras = LocalStudioThemeExtras.current
     Surface(
         shape = RoundedCornerShape(10.dp),
-        color = if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f) else Color.Transparent,
+        color = if (selected) extras.accentTint else Color.Transparent,
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(10.dp))
@@ -499,7 +511,7 @@ private fun DrawerMenuRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .defaultMinSize(minHeight = 46.dp)
+                .defaultMinSize(minHeight = 48.dp)
                 .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -513,8 +525,8 @@ private fun DrawerMenuRow(
             Text(
                 text = label,
                 style = MaterialTheme.typography.bodyLarge.copy(
-                    fontSize = 14.5.sp,
-                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
+                    fontSize = (14.5f * extras.fontSizeScale).sp,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
                 ),
                 color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
