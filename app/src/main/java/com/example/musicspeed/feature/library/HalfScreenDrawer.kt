@@ -10,7 +10,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
@@ -19,8 +19,9 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -253,7 +254,12 @@ fun HalfScreenNavigationOverlay(
                                 if (locked) {
                                     val velX = velocityTracker.calculateVelocity().x
                                     if (onDragEnd != null) {
-                                        onDragEnd(velX)
+                                        val effectiveOpen = velX > 100f || (velX >= -220f && progressProvider() >= 0.35f)
+                                        if (effectiveOpen) {
+                                            onDragEnd(velX.coerceAtLeast(350f))
+                                        } else {
+                                            onDragEnd(velX)
+                                        }
                                     } else if (totalDx < -64f || velX < -220f) {
                                         onDismiss()
                                     }
@@ -315,38 +321,40 @@ fun HalfScreenNavigationOverlay(
                         cornerRadius = 0.dp,
                         isActive = track != null,
                         fallbackIcon = Icons.Rounded.MusicNote,
-                        targetPxOverride = 512,
+                        targetPxOverride = 256,
                         fillContainer = true
                     )
 
-                    // Subtle top protective gradient for status bar icons
-                    Box(
+                    // Single-pass top protective gradient + bottom shade-in blend cached in drawWithCache
+                    Spacer(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .height(72.dp)
-                            .align(Alignment.TopCenter)
-                            .background(
-                                Brush.verticalGradient(
+                            .fillMaxSize()
+                            .drawWithCache {
+                                val topH = 72.dp.toPx().coerceAtMost(size.height)
+                                val topBrush = Brush.verticalGradient(
                                     colors = listOf(
                                         Color.Black.copy(alpha = 0.42f),
                                         Color.Transparent
-                                    )
+                                    ),
+                                    startY = 0f,
+                                    endY = topH
                                 )
-                            )
-                    )
-
-                    // Shade-in effect at bottom blending artwork smoothly into drawer surface
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(
-                                Brush.verticalGradient(
+                                val bottomBrush = Brush.verticalGradient(
                                     0.0f to Color.Transparent,
                                     0.35f to Color.Transparent,
                                     0.74f to drawerSurface.copy(alpha = 0.78f),
-                                    1.0f to drawerSurface
+                                    1.0f to drawerSurface,
+                                    startY = 0f,
+                                    endY = size.height
                                 )
-                            )
+                                onDrawBehind {
+                                    drawRect(
+                                        brush = topBrush,
+                                        size = androidx.compose.ui.geometry.Size(size.width, topH)
+                                    )
+                                    drawRect(brush = bottomBrush)
+                                }
+                            }
                     )
 
                     Column(
@@ -500,39 +508,49 @@ private fun DrawerMenuRow(
     onClick: () -> Unit
 ) {
     val extras = LocalStudioThemeExtras.current
-    Surface(
-        shape = RoundedCornerShape(10.dp),
-        color = if (selected) extras.accentTint else Color.Transparent,
+    val primaryColor = MaterialTheme.colorScheme.primary
+    val onSurfaceColor = MaterialTheme.colorScheme.onSurface
+    val onSurfaceVariantColor = MaterialTheme.colorScheme.onSurfaceVariant
+    val bodyLarge = MaterialTheme.typography.bodyLarge
+    val labelStyle = remember(bodyLarge, extras.fontSizeScale, selected, primaryColor, onSurfaceColor) {
+        bodyLarge.copy(
+            color = if (selected) primaryColor else onSurfaceColor,
+            fontSize = (14.5f * extras.fontSizeScale).sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+        )
+    }
+
+    Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
+            .defaultMinSize(minHeight = 48.dp)
+            .drawBehind {
+                if (selected) {
+                    val r = 10.dp.toPx()
+                    drawRoundRect(
+                        color = extras.accentTint,
+                        cornerRadius = CornerRadius(r, r)
+                    )
+                }
+            }
             .clickable(onClick = onClick)
-            .testTag(testTag)
+            .padding(horizontal = 12.dp, vertical = 10.dp)
+            .testTag(testTag),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .defaultMinSize(minHeight = 48.dp)
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(20.dp)
-            )
-            Text(
-                text = label,
-                style = MaterialTheme.typography.bodyLarge.copy(
-                    fontSize = (14.5f * extras.fontSizeScale).sp,
-                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
-                ),
-                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = if (selected) primaryColor else onSurfaceVariantColor,
+            modifier = Modifier.size(20.dp)
+        )
+        BasicText(
+            text = label,
+            style = labelStyle,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }

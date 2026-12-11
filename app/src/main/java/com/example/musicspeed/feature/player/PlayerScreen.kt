@@ -14,6 +14,8 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -32,6 +34,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.platform.testTag
@@ -41,6 +44,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.musicspeed.core.ui.CompactEffectSliderRow
+import com.example.musicspeed.core.ui.StudioDropdownDivider
+import com.example.musicspeed.core.ui.StudioDropdownMenu
+import com.example.musicspeed.core.ui.StudioDropdownMenuItem
+import com.example.musicspeed.core.ui.StudioDropdownSectionLabel
 import com.example.musicspeed.core.ui.StudioSleekTrackSlider
 import com.example.musicspeed.core.ui.StudioSquareSwitch
 import com.example.musicspeed.core.ui.TrackArtworkBox
@@ -65,11 +72,7 @@ fun PlayerScreen(
 ) {
     val playerState by viewModel.playerState.collectAsStateWithLifecycle()
     val playingNext by viewModel.playingNextTrack.collectAsStateWithLifecycle()
-    val queueItems by viewModel.queueItems.collectAsStateWithLifecycle()
-    val allTracks by viewModel.allTracks.collectAsStateWithLifecycle()
-    val customPresets by viewModel.customReverbPresets.collectAsStateWithLifecycle()
     val favoriteTrackIds by viewModel.favoriteTrackIds.collectAsStateWithLifecycle()
-    val playlistUiModels by viewModel.playlistUiModels.collectAsStateWithLifecycle()
     val exportState by viewModel.exportState.collectAsStateWithLifecycle()
     val extras = LocalStudioThemeExtras.current
 
@@ -110,6 +113,22 @@ fun PlayerScreen(
         modifier = modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
+            .pointerInput(Unit) {
+                // Capture and consume all unconsumed pointer events across the full overlay
+                // (including open studio space, dividers, and padding) so touches never pass
+                // through to LibraryScreen song rows or three-dot buttons underneath.
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Final)
+                    do {
+                        val event = awaitPointerEvent(PointerEventPass.Final)
+                        event.changes.forEach { change ->
+                            if (!change.isConsumed) {
+                                change.consume()
+                            }
+                        }
+                    } while (event.changes.any { it.pressed })
+                }
+            }
             .statusBarsPadding()
             .navigationBarsPadding()
     ) {
@@ -212,28 +231,23 @@ fun PlayerScreen(
                         tint = MaterialTheme.colorScheme.onBackground
                     )
                 }
-                DropdownMenu(
+                StudioDropdownMenu(
                     expanded = showOverflowMenu,
                     onDismissRequest = { showOverflowMenu = false }
                 ) {
-                    DropdownMenuItem(
-                        text = { Text("Load MP3 / WAV") },
-                        leadingIcon = {
-                            Icon(
-                                Icons.Rounded.AudioFile,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary
-                            )
-                        },
+                    StudioDropdownMenuItem(
+                        text = "Load MP3 / WAV",
+                        leadingIcon = Icons.Rounded.AudioFile,
+                        isSelected = true,
                         onClick = {
                             showOverflowMenu = false
                             audioPickerLauncher.launch(arrayOf("audio/*"))
                         },
                         modifier = Modifier.testTag("player_menu_load_audio")
                     )
-                    DropdownMenuItem(
-                        text = { Text("Save Edited Track") },
-                        leadingIcon = { Icon(Icons.Rounded.SaveAlt, contentDescription = null) },
+                    StudioDropdownMenuItem(
+                        text = "Save Edited Track",
+                        leadingIcon = Icons.Rounded.SaveAlt,
                         enabled = track != null && exportState?.isExporting != true,
                         onClick = {
                             showOverflowMenu = false
@@ -244,9 +258,9 @@ fun PlayerScreen(
                         },
                         modifier = Modifier.testTag("player_menu_save_edited")
                     )
-                    DropdownMenuItem(
-                        text = { Text("Add to Playlist") },
-                        leadingIcon = { Icon(Icons.AutoMirrored.Rounded.PlaylistAdd, contentDescription = null) },
+                    StudioDropdownMenuItem(
+                        text = "Add to Playlist",
+                        leadingIcon = Icons.AutoMirrored.Rounded.PlaylistAdd,
                         enabled = track != null,
                         onClick = {
                             showOverflowMenu = false
@@ -254,15 +268,10 @@ fun PlayerScreen(
                         },
                         modifier = Modifier.testTag("player_menu_add_to_playlist")
                     )
-                    DropdownMenuItem(
-                        text = { Text(if (isFavorite) "Remove from Favorites" else "Add to Favorites") },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                                contentDescription = null,
-                                tint = if (isFavorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
-                            )
-                        },
+                    StudioDropdownMenuItem(
+                        text = if (isFavorite) "Remove from Favorites" else "Add to Favorites",
+                        leadingIcon = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                        isSelected = isFavorite,
                         enabled = track != null,
                         onClick = {
                             showOverflowMenu = false
@@ -270,45 +279,35 @@ fun PlayerScreen(
                         },
                         modifier = Modifier.testTag("player_menu_favorite")
                     )
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.65f))
-                    DropdownMenuItem(
-                        text = { Text("Reset Tempo, Pitch & Reverb") },
-                        leadingIcon = {
-                            Icon(
-                                Icons.Rounded.Refresh,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary
-                            )
-                        },
+                    StudioDropdownDivider()
+                    StudioDropdownMenuItem(
+                        text = "Reset Tempo, Pitch & Reverb",
+                        leadingIcon = Icons.Rounded.Refresh,
+                        isSelected = true,
                         onClick = {
                             showOverflowMenu = false
                             viewModel.resetAllEffects()
                         }
                     )
-                    DropdownMenuItem(
-                        text = { Text("Playback Mode: ${playerState.playbackMode.label}") },
-                        leadingIcon = { Icon(playbackModeIcon(playerState.playbackMode), contentDescription = null) },
+                    StudioDropdownMenuItem(
+                        text = "Playback Mode: ${playerState.playbackMode.label}",
+                        leadingIcon = playbackModeIcon(playerState.playbackMode),
                         onClick = {
                             showOverflowMenu = false
                             val next = viewModel.coordinator.cyclePlaybackMode()
                             if (next == PlaybackMode.STOP_AT) showStopAtDialog = true
                         }
                     )
-                    DropdownMenuItem(
-                        text = { Text("Stop playing at...") },
-                        leadingIcon = { Icon(Icons.Rounded.Timer, contentDescription = null) },
+                    StudioDropdownMenuItem(
+                        text = "Stop playing at...",
+                        leadingIcon = Icons.Rounded.Timer,
                         onClick = {
                             showOverflowMenu = false
                             showStopAtDialog = true
                         }
                     )
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.65f))
-                    Text(
-                        text = "BAR THICKNESS",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
-                    )
+                    StudioDropdownDivider()
+                    StudioDropdownSectionLabel("BAR THICKNESS")
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -486,6 +485,7 @@ fun PlayerScreen(
                         .fillMaxSize()
                         .verticalScroll(rememberScrollState())
                 ) {
+                    val customPresets by viewModel.customReverbPresets.collectAsStateWithLifecycle()
                     ReverbExpandedPanel(
                         reverbEnabled = dsp.reverbEnabled,
                         params = dsp.reverbParams,
@@ -752,6 +752,8 @@ fun PlayerScreen(
     }
 
     if (showQueueSheet) {
+        val queueItems by viewModel.queueItems.collectAsStateWithLifecycle()
+        val allTracks by viewModel.allTracks.collectAsStateWithLifecycle()
         val trackMap = remember(allTracks) { allTracks.associateBy { it.id } }
         ModalBottomSheet(
             onDismissRequest = { showQueueSheet = false },
@@ -840,6 +842,7 @@ fun PlayerScreen(
     }
 
     if (showAddToPlaylistSheet && track != null) {
+        val playlistUiModels by viewModel.playlistUiModels.collectAsStateWithLifecycle()
         AddToPlaylistSheet(
             track = track,
             isFavorite = isFavorite,
@@ -963,17 +966,29 @@ private fun PlayerSeekSliderRow(
     viewModel: MainViewModel,
     durationMs: Long
 ) {
-    val positionMs by viewModel.playerPositionMs.collectAsStateWithLifecycle()
+    val positionState = viewModel.playerPositionMs.collectAsStateWithLifecycle()
     val extras = LocalStudioThemeExtras.current
     var isScrubbing by remember { mutableStateOf(false) }
     var scrubFrac by remember { mutableFloatStateOf(0f) }
     val safeDur = durationMs.coerceAtLeast(1L)
-    val currentFrac = if (isScrubbing) {
-        scrubFrac
-    } else {
-        (positionMs.coerceIn(0L, safeDur).toFloat() / safeDur.toFloat()).coerceIn(0f, 1f)
+
+    val displaySeconds by remember(safeDur) {
+        derivedStateOf {
+            val posMs = if (isScrubbing) (scrubFrac * safeDur).toLong() else positionState.value.coerceIn(0L, safeDur)
+            posMs / 1000L
+        }
     }
-    val displayPosMs = if (isScrubbing) (scrubFrac * safeDur).toLong() else positionMs.coerceIn(0L, safeDur)
+    val formattedCurrentTime = remember(displaySeconds) { FormatUtils.formatTimeMs(displaySeconds * 1000L) }
+    val formattedDuration = remember(durationMs) { FormatUtils.formatTimeMs(durationMs) }
+
+    val bodySmall = MaterialTheme.typography.bodySmall
+    val timeStyle = remember(bodySmall, extras.fontSizeScale) {
+        bodySmall.copy(
+            fontFamily = ChakraPetchFontFamily,
+            fontSize = (13.5f * extras.fontSizeScale).sp,
+            fontFeatureSettings = "tnum"
+        )
+    }
 
     Row(
         modifier = Modifier
@@ -982,18 +997,21 @@ private fun PlayerSeekSliderRow(
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
-            text = FormatUtils.formatTimeMs(displayPosMs),
-            style = MaterialTheme.typography.bodySmall.copy(
-                fontFamily = ChakraPetchFontFamily,
-                fontSize = (13.5f * extras.fontSizeScale).sp,
-                fontFeatureSettings = "tnum"
-            ),
+            text = formattedCurrentTime,
+            style = timeStyle,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.widthIn(min = 44.dp)
         )
 
         StudioSleekTrackSlider(
-            fraction = currentFrac,
+            fraction = 0f,
+            fractionProvider = {
+                if (isScrubbing) {
+                    scrubFrac
+                } else {
+                    (positionState.value.coerceIn(0L, safeDur).toFloat() / safeDur.toFloat()).coerceIn(0f, 1f)
+                }
+            },
             onFractionChange = { frac ->
                 isScrubbing = true
                 scrubFrac = frac.coerceIn(0f, 1f)
@@ -1017,12 +1035,8 @@ private fun PlayerSeekSliderRow(
         )
 
         Text(
-            text = FormatUtils.formatTimeMs(durationMs),
-            style = MaterialTheme.typography.bodySmall.copy(
-                fontFamily = ChakraPetchFontFamily,
-                fontSize = (13.5f * extras.fontSizeScale).sp,
-                fontFeatureSettings = "tnum"
-            ),
+            text = formattedDuration,
+            style = timeStyle,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.widthIn(min = 44.dp)
         )

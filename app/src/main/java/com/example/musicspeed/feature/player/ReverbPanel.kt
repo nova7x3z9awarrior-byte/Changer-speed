@@ -19,6 +19,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.musicspeed.core.ui.CompactEffectSliderRow
+import com.example.musicspeed.core.ui.StudioDropdownDivider
+import com.example.musicspeed.core.ui.StudioDropdownMenu
+import com.example.musicspeed.core.ui.StudioDropdownMenuItem
 import com.example.musicspeed.data.local.entity.CustomReverbPresetEntity
 import com.example.musicspeed.domain.model.BuiltInReverbPreset
 import com.example.musicspeed.domain.model.ReverbParameters
@@ -227,16 +230,16 @@ fun ReverbExpandedPanel(
                         )
                     }
                 }
-                DropdownMenu(
+                StudioDropdownMenu(
                     expanded = showPresetMenu,
                     onDismissRequest = { showPresetMenu = false }
                 ) {
                     BuiltInReverbPreset.entries.forEach { preset ->
-                        DropdownMenuItem(
-                            text = { Text(preset.displayName) },
-                            trailingIcon = if (activePresetId == preset.id) {
-                                { Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
-                            } else null,
+                        val selected = activePresetId == preset.id
+                        StudioDropdownMenuItem(
+                            text = preset.displayName,
+                            trailingIcon = if (selected) Icons.Rounded.Check else null,
+                            isSelected = selected,
                             onClick = {
                                 showPresetMenu = false
                                 onSelectBuiltInPreset(preset)
@@ -245,13 +248,13 @@ fun ReverbExpandedPanel(
                         )
                     }
                     if (customPresets.isNotEmpty()) {
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
+                        StudioDropdownDivider()
                         customPresets.forEach { custom ->
-                            DropdownMenuItem(
-                                text = { Text(custom.name) },
-                                trailingIcon = if (activePresetId == custom.presetId) {
-                                    { Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
-                                } else null,
+                            val selected = activePresetId == custom.presetId
+                            StudioDropdownMenuItem(
+                                text = custom.name,
+                                trailingIcon = if (selected) Icons.Rounded.Check else null,
+                                isSelected = selected,
                                 onClick = {
                                     showPresetMenu = false
                                     onSelectCustomPreset(custom)

@@ -20,6 +20,7 @@ import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicText
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Sort
@@ -32,7 +33,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.util.VelocityTracker
@@ -45,6 +45,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.musicspeed.core.ui.StudioDropdownMenu
+import com.example.musicspeed.core.ui.StudioDropdownMenuItem
 import com.example.musicspeed.data.local.entity.PlaylistEntity
 import com.example.musicspeed.data.local.entity.TrackEntity
 import com.example.musicspeed.feature.DrawerSection
@@ -55,6 +57,7 @@ import com.example.musicspeed.feature.MediaGroup
 import com.example.musicspeed.playback.MiniPlayerState
 import com.example.ui.theme.ChakraPetchFontFamily
 import com.example.ui.theme.LocalStudioThemeExtras
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -79,9 +82,8 @@ fun LibraryScreen(
     val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
     val activeTab by viewModel.libraryTab.collectAsStateWithLifecycle()
     val drawerSection by viewModel.drawerSection.collectAsStateWithLifecycle()
-    val settings by viewModel.settings.collectAsStateWithLifecycle()
     val isScanning by viewModel.isScanning.collectAsStateWithLifecycle()
-    val recorderState by viewModel.recorderState.collectAsStateWithLifecycle()
+    val isLibraryLoading by viewModel.isLibraryLoading.collectAsStateWithLifecycle()
     val trackDetailsState by viewModel.trackDetailsState.collectAsStateWithLifecycle()
 
     // Isolate currentTrackId so play/pause/loading state changes never recompose Library list tabs
@@ -90,18 +92,23 @@ fun LibraryScreen(
     }.collectAsStateWithLifecycle(initialValue = null)
 
     val drawerMotion = remember { DrawerMotionState(initialOpen = false) }
+    var drawerSettleJob by remember { mutableStateOf<Job?>(null) }
+    var isEdgeDragActive by remember { mutableStateOf(false) }
     val activeTabState by rememberUpdatedState(activeTab)
     val extras = LocalStudioThemeExtras.current
-    val animEnabled by rememberUpdatedState(settings.uiAnimationsEnabled)
+    val animEnabled by rememberUpdatedState(extras.uiAnimationsEnabled)
+    val showSkeletonLoading = isLibraryLoading && searchQuery.isBlank()
 
     fun openDrawerSmoothly(velocityX: Float = 0f) {
-        scope.launch {
+        drawerSettleJob?.cancel()
+        drawerSettleJob = scope.launch {
             drawerMotion.settleTo(open = true, velocityX = velocityX, animate = animEnabled)
         }
     }
 
     fun closeDrawerSmoothly(velocityX: Float = 0f) {
-        scope.launch {
+        drawerSettleJob?.cancel()
+        drawerSettleJob = scope.launch {
             drawerMotion.settleTo(open = false, velocityX = velocityX, animate = animEnabled)
         }
     }
@@ -155,16 +162,16 @@ fun LibraryScreen(
     }
 
     // Sync ViewModel activeTab (e.g., tab click or Drawer "Playlists") -> pager page
-    LaunchedEffect(activeTab, settings.uiAnimationsEnabled) {
+    LaunchedEffect(activeTab, extras.uiAnimationsEnabled) {
         if (!pagerState.isScrollInProgress && pagerState.currentPage != activeTab.ordinal) {
-            if (settings.uiAnimationsEnabled) {
+            if (extras.uiAnimationsEnabled) {
                 pagerState.animateScrollToPage(activeTab.ordinal)
             } else {
                 pagerState.scrollToPage(activeTab.ordinal)
             }
         }
         val approxTabPx = (activeTab.ordinal * 210).coerceAtLeast(0)
-        if (settings.uiAnimationsEnabled) {
+        if (extras.uiAnimationsEnabled) {
             tabScrollState.animateScrollTo((approxTabPx - 140).coerceAtLeast(0))
         } else {
             tabScrollState.scrollTo((approxTabPx - 140).coerceAtLeast(0))
@@ -235,6 +242,36 @@ fun LibraryScreen(
     val onDeleteTrackAction = remember { { t: TrackEntity -> deleteConfirmTrack = t } }
     val onPlayNextAction = remember(viewModel) { { t: TrackEntity -> viewModel.playNextInQueue(t.id) } }
     val onAddToQueueAction = remember(viewModel) { { t: TrackEntity -> viewModel.addToQueue(t.id) } }
+    val onPlayAllTracksAction = remember(viewModel, onOpenPlayer) {
+        { list: List<TrackEntity> ->
+            if (list.isNotEmpty()) {
+                viewModel.playTracksList(list)
+                onOpenPlayer()
+            }
+        }
+    }
+    val onPlayNextTracksAction = remember(viewModel) { { list: List<TrackEntity> -> viewModel.playNextTracks(list) } }
+    val onAddTracksToQueueAction = remember(viewModel) { { list: List<TrackEntity> -> viewModel.addTracksToQueue(list) } }
+    val onPlayAllFolderAction = remember(onPlayAllTracksAction) { { f: FolderGroup -> onPlayAllTracksAction(f.tracks) } }
+    val onPlayNextFolderAction = remember(onPlayNextTracksAction) { { f: FolderGroup -> onPlayNextTracksAction(f.tracks) } }
+    val onAddFolderToQueueAction = remember(onAddTracksToQueueAction) { { f: FolderGroup -> onAddTracksToQueueAction(f.tracks) } }
+    val onPlayAllGroupAction = remember(onPlayAllTracksAction) { { g: MediaGroup -> onPlayAllTracksAction(g.tracks) } }
+    val onPlayNextGroupAction = remember(onPlayNextTracksAction) { { g: MediaGroup -> onPlayNextTracksAction(g.tracks) } }
+    val onAddGroupToQueueAction = remember(onAddTracksToQueueAction) { { g: MediaGroup -> onAddTracksToQueueAction(g.tracks) } }
+    val onSelectFolderAction = remember { { f: FolderGroup -> selectedFolderPath = f.folderPath } }
+    val onBackToLibraryAction = remember(viewModel) { { viewModel.selectDrawerSection(DrawerSection.LIBRARY) } }
+    val onClearSelectedFolderAction = remember { { selectedFolderPath = null } }
+    val onCreateNewPlaylistAction = remember { { showCreatePlaylistDialog = true } }
+    val onOpenFavoritesAction = remember { { showingFavorites = true } }
+    val onOpenPlaylistAction = remember { { m: com.example.musicspeed.feature.PlaylistUiModel -> selectedPlaylistId = m.playlist.playlistId } }
+    val onRenamePlaylistAction = remember { { p: PlaylistEntity -> renamePlaylistTarget = p } }
+    val onDeletePlaylistAction = remember { { p: PlaylistEntity -> deletePlaylistTarget = p } }
+    val onClearFavoritesAction = remember { { showingFavorites = false } }
+    val onClearPlaylistAction = remember { { selectedPlaylistId = null } }
+    val onSelectAlbumAction = remember { { g: MediaGroup -> selectedAlbumGroup = g } }
+    val onClearAlbumAction = remember { { selectedAlbumGroup = null } }
+    val onSelectArtistAction = remember { { g: MediaGroup -> selectedArtistGroup = g } }
+    val onClearArtistAction = remember { { selectedArtistGroup = null } }
 
     // Automatically request focus & show keyboard ONCE when Search opens
     LaunchedEffect(isSearchVisible) {
@@ -380,45 +417,45 @@ fun LibraryScreen(
                                 tint = MaterialTheme.colorScheme.onBackground
                             )
                         }
-                        DropdownMenu(
+                        StudioDropdownMenu(
                             expanded = showOverflowMenu,
                             onDismissRequest = { showOverflowMenu = false }
                         ) {
-                            DropdownMenuItem(
-                                text = { Text("Sort by") },
-                                leadingIcon = { Icon(Icons.AutoMirrored.Rounded.Sort, contentDescription = null) },
+                            StudioDropdownMenuItem(
+                                text = "Sort by",
+                                leadingIcon = Icons.AutoMirrored.Rounded.Sort,
                                 onClick = {
                                     showOverflowMenu = false
                                     showSortSheet = true
                                 }
                             )
-                            DropdownMenuItem(
-                                text = { Text("Scan device music") },
-                                leadingIcon = { Icon(Icons.Rounded.Refresh, contentDescription = null) },
+                            StudioDropdownMenuItem(
+                                text = "Scan device music",
+                                leadingIcon = Icons.Rounded.Refresh,
                                 onClick = {
                                     showOverflowMenu = false
                                     triggerScan()
                                 }
                             )
-                            DropdownMenuItem(
-                                text = { Text("Open audio files") },
-                                leadingIcon = { Icon(Icons.Rounded.AudioFile, contentDescription = null) },
+                            StudioDropdownMenuItem(
+                                text = "Open audio files",
+                                leadingIcon = Icons.Rounded.AudioFile,
                                 onClick = {
                                     showOverflowMenu = false
                                     openImportPicker()
                                 }
                             )
-                            DropdownMenuItem(
-                                text = { Text("Audio Recorder") },
-                                leadingIcon = { Icon(Icons.Rounded.Mic, contentDescription = null) },
+                            StudioDropdownMenuItem(
+                                text = "Audio Recorder",
+                                leadingIcon = Icons.Rounded.Mic,
                                 onClick = {
                                     showOverflowMenu = false
                                     showRecorderSheet = true
                                 }
                             )
-                            DropdownMenuItem(
-                                text = { Text("Settings") },
-                                leadingIcon = { Icon(Icons.Rounded.Settings, contentDescription = null) },
+                            StudioDropdownMenuItem(
+                                text = "Settings",
+                                leadingIcon = Icons.Rounded.Settings,
                                 onClick = {
                                     showOverflowMenu = false
                                     onOpenSettings()
@@ -467,22 +504,30 @@ fun LibraryScreen(
                     if (activeFolder == null) {
                         FolderListBody(
                             folders = folderGroups,
-                            onSelectFolder = { selectedFolderPath = it.folderPath },
+                            onSelectFolder = onSelectFolderAction,
                             onScan = triggerScan,
-                            onBackToLibrary = { viewModel.selectDrawerSection(DrawerSection.LIBRARY) },
+                            onBackToLibrary = onBackToLibraryAction,
+                            onPlayAllFolder = onPlayAllFolderAction,
+                            onPlayNextFolder = onPlayNextFolderAction,
+                            onAddFolderToQueue = onAddFolderToQueueAction,
+                            isLoading = showSkeletonLoading,
                             listState = foldersListState
                         )
                     } else {
+                        val activeFolderTracksState by rememberUpdatedState(activeFolder.tracks)
+                        val playFolderTrack = remember(viewModel, onOpenPlayer) {
+                            { t: TrackEntity ->
+                                viewModel.playTrack(t, activeFolderTracksState)
+                                onOpenPlayer()
+                            }
+                        }
                         DrillDownTrackList(
                             headerTitle = activeFolder.folderName,
                             tracks = activeFolder.tracks,
                             currentTrackId = currentTrackId,
                             favoriteIds = favoriteIds,
-                            onBack = { selectedFolderPath = null },
-                            onPlayTrack = { t ->
-                                viewModel.playTrack(t, activeFolder.tracks)
-                                onOpenPlayer()
-                            },
+                            onBack = onClearSelectedFolderAction,
+                            onPlayTrack = playFolderTrack,
                             onAddToPlaylist = onAddToPlaylistAction,
                             onToggleFavorite = onToggleFavoriteAction,
                             onShareTrack = shareTrackAction,
@@ -496,7 +541,7 @@ fun LibraryScreen(
                 } else {
                     HorizontalPager(
                         state = pagerState,
-                        beyondViewportPageCount = 0,
+                        beyondViewportPageCount = 1,
                         key = { LibraryTab.entries[it].name },
                         modifier = Modifier
                             .fillMaxSize()
@@ -505,16 +550,20 @@ fun LibraryScreen(
                         when (LibraryTab.entries[pageIdx]) {
                             LibraryTab.SONGS -> {
                                 val songsTracks by viewModel.songsTracks.collectAsStateWithLifecycle()
+                                val currentSongsState by rememberUpdatedState(songsTracks)
+                                val playSongTrack = remember(viewModel, onOpenPlayer) {
+                                    { t: TrackEntity ->
+                                        viewModel.playTrack(t, currentSongsState)
+                                        onOpenPlayer()
+                                    }
+                                }
                                 TrackListBody(
                                     tracks = songsTracks,
                                     currentTrackId = currentTrackId,
                                     favoriteIds = favoriteIds,
                                     emptyTitle = if (searchQuery.isNotBlank()) "No matching songs" else "No music found",
                                     emptySubtitle = if (searchQuery.isNotBlank()) "No songs match \"$searchQuery\"" else "Scan your device or open audio files.",
-                                    onPlayTrack = { t ->
-                                        viewModel.playTrack(t, songsTracks)
-                                        onOpenPlayer()
-                                    },
+                                    onPlayTrack = playSongTrack,
                                     onAddToPlaylist = onAddToPlaylistAction,
                                     onToggleFavorite = onToggleFavoriteAction,
                                     onShareTrack = shareTrackAction,
@@ -525,6 +574,7 @@ fun LibraryScreen(
                                     onAddToQueue = onAddToQueueAction,
                                     onScan = triggerScan,
                                     onImport = openImportPicker,
+                                    isLoading = showSkeletonLoading,
                                     listState = songsListState
                                 )
                             }
@@ -537,16 +587,20 @@ fun LibraryScreen(
                                 }
                                 when {
                                     showingFavorites -> {
+                                        val currentFavsState by rememberUpdatedState(favoriteTracks)
+                                        val playFavTrack = remember(viewModel, onOpenPlayer) {
+                                            { t: TrackEntity ->
+                                                viewModel.playTrack(t, currentFavsState)
+                                                onOpenPlayer()
+                                            }
+                                        }
                                         DrillDownTrackList(
                                             headerTitle = "Favorites",
                                             tracks = favoriteTracks,
                                             currentTrackId = currentTrackId,
                                             favoriteIds = favoriteIds,
-                                            onBack = { showingFavorites = false },
-                                            onPlayTrack = { t ->
-                                                viewModel.playTrack(t, favoriteTracks)
-                                                onOpenPlayer()
-                                            },
+                                            onBack = onClearFavoritesAction,
+                                            onPlayTrack = playFavTrack,
                                             onAddToPlaylist = onAddToPlaylistAction,
                                             onToggleFavorite = onToggleFavoriteAction,
                                             onShareTrack = shareTrackAction,
@@ -558,16 +612,26 @@ fun LibraryScreen(
                                         )
                                     }
                                     activePl != null -> {
+                                        val currentPlTracksState by rememberUpdatedState(activePl.tracks)
+                                        val currentPlIdState by rememberUpdatedState(activePl.playlist.playlistId)
+                                        val playPlTrack = remember(viewModel, onOpenPlayer) {
+                                            { t: TrackEntity ->
+                                                viewModel.playTrack(t, currentPlTracksState)
+                                                onOpenPlayer()
+                                            }
+                                        }
+                                        val removePlTrack = remember(viewModel) {
+                                            { track: TrackEntity ->
+                                                viewModel.removeTrackFromPlaylist(currentPlIdState, track.id)
+                                            }
+                                        }
                                         DrillDownTrackList(
                                             headerTitle = activePl.playlist.name,
                                             tracks = activePl.tracks,
                                             currentTrackId = currentTrackId,
                                             favoriteIds = favoriteIds,
-                                            onBack = { selectedPlaylistId = null },
-                                            onPlayTrack = { t ->
-                                                viewModel.playTrack(t, activePl.tracks)
-                                                onOpenPlayer()
-                                            },
+                                            onBack = onClearPlaylistAction,
+                                            onPlayTrack = playPlTrack,
                                             onAddToPlaylist = onAddToPlaylistAction,
                                             onToggleFavorite = onToggleFavoriteAction,
                                             onShareTrack = shareTrackAction,
@@ -576,20 +640,21 @@ fun LibraryScreen(
                                             onDeleteTrack = onDeleteTrackAction,
                                             onPlayNext = onPlayNextAction,
                                             onAddToQueue = onAddToQueueAction,
-                                            onRemoveFromPlaylist = { track ->
-                                                viewModel.removeTrackFromPlaylist(activePl.playlist.playlistId, track.id)
-                                            }
+                                            onRemoveFromPlaylist = removePlTrack
                                         )
                                     }
                                     else -> {
                                         PlaylistsTabBody(
                                             playlists = playlistUiModels,
                                             favoriteTracks = favoriteTracks,
-                                            onCreateNewPlaylist = { showCreatePlaylistDialog = true },
-                                            onOpenFavorites = { showingFavorites = true },
-                                            onOpenPlaylist = { selectedPlaylistId = it.playlist.playlistId },
-                                            onRenamePlaylist = { renamePlaylistTarget = it },
-                                            onDeletePlaylist = { deletePlaylistTarget = it },
+                                            onCreateNewPlaylist = onCreateNewPlaylistAction,
+                                            onOpenFavorites = onOpenFavoritesAction,
+                                            onOpenPlaylist = onOpenPlaylistAction,
+                                            onRenamePlaylist = onRenamePlaylistAction,
+                                            onDeletePlaylist = onDeletePlaylistAction,
+                                            onPlayAllTracks = onPlayAllTracksAction,
+                                            onPlayNextTracks = onPlayNextTracksAction,
+                                            onAddTracksToQueue = onAddTracksToQueueAction,
                                             listState = playlistsListState
                                         )
                                     }
@@ -604,22 +669,30 @@ fun LibraryScreen(
                                         groups = albumGroups,
                                         isAlbum = true,
                                         emptyMessage = "No albums available yet.",
-                                        onSelectGroup = { selectedAlbumGroup = it },
+                                        onSelectGroup = onSelectAlbumAction,
                                         onScan = triggerScan,
                                         onImport = openImportPicker,
+                                        onPlayAllGroup = onPlayAllGroupAction,
+                                        onPlayNextGroup = onPlayNextGroupAction,
+                                        onAddGroupToQueue = onAddGroupToQueueAction,
+                                        isLoading = showSkeletonLoading,
                                         listState = albumsListState
                                     )
                                 } else {
+                                    val albumTracksState by rememberUpdatedState(group.tracks)
+                                    val playAlbumTrack = remember(viewModel, onOpenPlayer) {
+                                        { t: TrackEntity ->
+                                            viewModel.playTrack(t, albumTracksState)
+                                            onOpenPlayer()
+                                        }
+                                    }
                                     DrillDownTrackList(
                                         headerTitle = group.name,
                                         tracks = group.tracks,
                                         currentTrackId = currentTrackId,
                                         favoriteIds = favoriteIds,
-                                        onBack = { selectedAlbumGroup = null },
-                                        onPlayTrack = { t ->
-                                            viewModel.playTrack(t, group.tracks)
-                                            onOpenPlayer()
-                                        },
+                                        onBack = onClearAlbumAction,
+                                        onPlayTrack = playAlbumTrack,
                                         onAddToPlaylist = onAddToPlaylistAction,
                                         onToggleFavorite = onToggleFavoriteAction,
                                         onShareTrack = shareTrackAction,
@@ -640,22 +713,30 @@ fun LibraryScreen(
                                         groups = artistGroups,
                                         isAlbum = false,
                                         emptyMessage = "No artists available yet.",
-                                        onSelectGroup = { selectedArtistGroup = it },
+                                        onSelectGroup = onSelectArtistAction,
                                         onScan = triggerScan,
                                         onImport = openImportPicker,
+                                        onPlayAllGroup = onPlayAllGroupAction,
+                                        onPlayNextGroup = onPlayNextGroupAction,
+                                        onAddGroupToQueue = onAddGroupToQueueAction,
+                                        isLoading = showSkeletonLoading,
                                         listState = artistsListState
                                     )
                                 } else {
+                                    val artistTracksState by rememberUpdatedState(group.tracks)
+                                    val playArtistTrack = remember(viewModel, onOpenPlayer) {
+                                        { t: TrackEntity ->
+                                            viewModel.playTrack(t, artistTracksState)
+                                            onOpenPlayer()
+                                        }
+                                    }
                                     DrillDownTrackList(
                                         headerTitle = group.name,
                                         tracks = group.tracks,
                                         currentTrackId = currentTrackId,
                                         favoriteIds = favoriteIds,
-                                        onBack = { selectedArtistGroup = null },
-                                        onPlayTrack = { t ->
-                                            viewModel.playTrack(t, group.tracks)
-                                            onOpenPlayer()
-                                        },
+                                        onBack = onClearArtistAction,
+                                        onPlayTrack = playArtistTrack,
                                         onAddToPlaylist = onAddToPlaylistAction,
                                         onToggleFavorite = onToggleFavoriteAction,
                                         onShareTrack = shareTrackAction,
@@ -670,16 +751,20 @@ fun LibraryScreen(
 
                             LibraryTab.OTHER_AUDIO -> {
                                 val otherAudioTracks by viewModel.otherAudioTracks.collectAsStateWithLifecycle()
+                                val otherTracksState by rememberUpdatedState(otherAudioTracks)
+                                val playOtherTrack = remember(viewModel, onOpenPlayer) {
+                                    { t: TrackEntity ->
+                                        viewModel.playTrack(t, otherTracksState)
+                                        onOpenPlayer()
+                                    }
+                                }
                                 TrackListBody(
                                     tracks = otherAudioTracks,
                                     currentTrackId = currentTrackId,
                                     favoriteIds = favoriteIds,
                                     emptyTitle = if (searchQuery.isNotBlank()) "No matching audio" else "No other audio files",
                                     emptySubtitle = "Recordings, voice clips, and other audio appear here.",
-                                    onPlayTrack = { t ->
-                                        viewModel.playTrack(t, otherAudioTracks)
-                                        onOpenPlayer()
-                                    },
+                                    onPlayTrack = playOtherTrack,
                                     onAddToPlaylist = onAddToPlaylistAction,
                                     onToggleFavorite = onToggleFavoriteAction,
                                     onShareTrack = shareTrackAction,
@@ -690,6 +775,7 @@ fun LibraryScreen(
                                     onAddToQueue = onAddToQueueAction,
                                     onScan = triggerScan,
                                     onImport = openImportPicker,
+                                    isLoading = showSkeletonLoading,
                                     listState = otherAudioListState
                                 )
                             }
@@ -706,9 +792,9 @@ fun LibraryScreen(
             )
         }
 
-        // Responsive 48dp left-edge hot-zone when drawer is closed (strictly below top bar & above mini-player):
-        // captures even a short/casual rightward flick ahead of HorizontalPager while letting taps & vertical scrolls pass through.
-        if (!drawerMotion.isVisible) {
+        // Responsive 56dp left-edge hot-zone when drawer is closed (strictly below top bar & above mini-player).
+        // Keeping this mounted while isEdgeDragActive prevents pointerInput cancellation when drawerMotion.isVisible flips true mid-drag!
+        if (!drawerMotion.isVisible || isEdgeDragActive) {
             Box(
                 modifier = Modifier
                     .align(Alignment.CenterStart)
@@ -716,60 +802,66 @@ fun LibraryScreen(
                     .navigationBarsPadding()
                     .padding(top = 62.dp, bottom = 72.dp)
                     .fillMaxHeight()
-                    .width(48.dp)
+                    .width(56.dp)
                     .pointerInput(Unit) {
-                        val touchSlop = viewConfiguration.touchSlop * 0.25f
+                        val touchSlop = (viewConfiguration.touchSlop * 0.40f).coerceAtLeast(5f)
                         val velocityTracker = VelocityTracker()
                         awaitEachGesture {
-                            val down = awaitFirstDown(requireUnconsumed = false)
-                            velocityTracker.resetTracking()
-                            velocityTracker.addPosition(down.uptimeMillis, down.position)
-                            var totalDx = 0f
-                            var totalDy = 0f
-                            var locked = false
-                            var pointerId = down.id
+                            try {
+                                val down = awaitFirstDown(requireUnconsumed = false)
+                                velocityTracker.resetTracking()
+                                velocityTracker.addPosition(down.uptimeMillis, down.position)
+                                var totalDx = 0f
+                                var totalDy = 0f
+                                var locked = false
+                                var pointerId = down.id
 
-                            while (true) {
-                                val event = awaitPointerEvent()
-                                val change = event.changes.firstOrNull { it.id == pointerId }
-                                    ?: event.changes.firstOrNull()
-                                    ?: break
-                                pointerId = change.id
+                                while (true) {
+                                    val event = awaitPointerEvent()
+                                    val change = event.changes.firstOrNull { it.id == pointerId }
+                                        ?: event.changes.firstOrNull()
+                                        ?: break
+                                    pointerId = change.id
 
-                                if (!change.pressed) {
-                                    val velX = velocityTracker.calculateVelocity().x
-                                    if (locked) {
-                                        if (totalDx > 24f || drawerMotion.currentProgress() > 0.045f || velX > 120f) {
-                                            openDrawerSmoothly(velX)
-                                        } else {
-                                            closeDrawerSmoothly(velX)
+                                    if (!change.pressed) {
+                                        val velX = velocityTracker.calculateVelocity().x
+                                        if (locked) {
+                                            if (totalDx > 16f || drawerMotion.currentProgress() > 0.03f || velX > 85f) {
+                                                openDrawerSmoothly(velX.coerceAtLeast(450f))
+                                            } else {
+                                                closeDrawerSmoothly(velX)
+                                            }
+                                        } else if (totalDx > 16f && totalDx > abs(totalDy) * 1.1f) {
+                                            openDrawerSmoothly(velX.coerceAtLeast(450f))
                                         }
-                                    } else if (totalDx > 20f && totalDx > abs(totalDy) * 1.1f) {
-                                        openDrawerSmoothly(velX.coerceAtLeast(300f))
+                                        break
                                     }
-                                    break
-                                }
 
-                                val delta = change.positionChange()
-                                totalDx += delta.x
-                                totalDy += delta.y
+                                    val delta = change.positionChange()
+                                    totalDx += delta.x
+                                    totalDy += delta.y
 
-                                if (!locked) {
-                                    if (abs(totalDx) > touchSlop || abs(totalDy) > touchSlop) {
-                                        if (totalDx > 0f && totalDx > abs(totalDy) * 0.75f) {
-                                            locked = true
-                                            change.consume()
-                                            velocityTracker.addPosition(change.uptimeMillis, change.position)
-                                            drawerMotion.setDragAccumulated(totalDx)
-                                        } else {
-                                            break
+                                    if (!locked) {
+                                        if (abs(totalDx) > touchSlop || abs(totalDy) > touchSlop) {
+                                            if (totalDx > 0f && totalDx > abs(totalDy) * 1.1f) {
+                                                locked = true
+                                                isEdgeDragActive = true
+                                                drawerSettleJob?.cancel()
+                                                change.consume()
+                                                velocityTracker.addPosition(change.uptimeMillis, change.position)
+                                                drawerMotion.setDragAccumulated(totalDx)
+                                            } else {
+                                                break
+                                            }
                                         }
+                                    } else {
+                                        change.consume()
+                                        velocityTracker.addPosition(change.uptimeMillis, change.position)
+                                        drawerMotion.setDragAccumulated(totalDx)
                                     }
-                                } else {
-                                    change.consume()
-                                    velocityTracker.addPosition(change.uptimeMillis, change.position)
-                                    drawerMotion.setDragAccumulated(totalDx)
                                 }
+                            } finally {
+                                isEdgeDragActive = false
                             }
                         }
                     }
@@ -817,14 +909,18 @@ fun LibraryScreen(
     }
 
     if (showSortSheet) {
+        val selectedSortOrder by remember(viewModel) {
+            viewModel.settings.map { it.sortOrder }.distinctUntilChanged()
+        }.collectAsStateWithLifecycle(initialValue = com.example.musicspeed.domain.model.SortOrder.MODIFIED_NEWEST)
         SortOrderSheet(
-            selectedOrder = settings.sortOrder,
+            selectedOrder = selectedSortOrder,
             onSelectOrder = viewModel::setSortOrder,
             onDismiss = { showSortSheet = false }
         )
     }
 
     if (showRecorderSheet) {
+        val recorderState by viewModel.recorderState.collectAsStateWithLifecycle()
         AudioRecorderSheet(
             recorderState = recorderState,
             onStartRecording = viewModel::startRecording,
@@ -935,6 +1031,33 @@ private fun LibraryTabStrip(
     val primaryColor = MaterialTheme.colorScheme.primary
     val inactiveColor = MaterialTheme.colorScheme.onSurfaceVariant
     val extras = LocalStudioThemeExtras.current
+    val titleSmall = MaterialTheme.typography.titleSmall
+    val activeStyle = remember(titleSmall, extras.fontSizeScale, primaryColor) {
+        titleSmall.copy(
+            color = primaryColor,
+            fontFamily = ChakraPetchFontFamily,
+            fontSize = (14.5f * extras.fontSizeScale).sp,
+            fontWeight = FontWeight.SemiBold
+        )
+    }
+    val inactiveStyle = remember(titleSmall, extras.fontSizeScale, inactiveColor) {
+        titleSmall.copy(
+            color = inactiveColor,
+            fontFamily = ChakraPetchFontFamily,
+            fontSize = (14.5f * extras.fontSizeScale).sp,
+            fontWeight = FontWeight.Medium
+        )
+    }
+    val activeTabIndex by remember(pagerState) {
+        derivedStateOf {
+            val offset = pagerState.currentPageOffsetFraction
+            if (abs(offset) >= 0.5f) {
+                (pagerState.currentPage + if (offset > 0f) 1 else -1).coerceIn(0, LibraryTab.entries.lastIndex)
+            } else {
+                pagerState.currentPage
+            }
+        }
+    }
 
     Row(
         modifier = Modifier
@@ -945,13 +1068,7 @@ private fun LibraryTabStrip(
         verticalAlignment = Alignment.CenterVertically
     ) {
         LibraryTab.entries.forEachIndexed { index, tab ->
-            val selectionFraction by remember(pagerState, index) {
-                derivedStateOf {
-                    val distance = ((pagerState.currentPage + pagerState.currentPageOffsetFraction) - index).absoluteValue
-                    (1f - distance).coerceIn(0f, 1f)
-                }
-            }
-            val selected = selectionFraction > 0.5f
+            val selected = activeTabIndex == index
             val displayLabel = if (tab == LibraryTab.OTHER_AUDIO) "Other" else tab.label
 
             Column(
@@ -963,15 +1080,11 @@ private fun LibraryTabStrip(
                     .testTag("tab_${tab.name.lowercase()}")
             ) {
                 Box(modifier = Modifier.height(44.dp), contentAlignment = Alignment.Center) {
-                    Text(
+                    BasicText(
                         text = displayLabel,
-                        style = MaterialTheme.typography.titleSmall.copy(
-                            fontFamily = ChakraPetchFontFamily,
-                            fontSize = (14.5f * extras.fontSizeScale).sp,
-                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
-                        ),
-                        color = lerp(inactiveColor, primaryColor, selectionFraction),
-                        maxLines = 1
+                        style = if (selected) activeStyle else inactiveStyle,
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
                 Box(
@@ -979,8 +1092,10 @@ private fun LibraryTabStrip(
                         .width(32.dp)
                         .height(3.dp)
                         .graphicsLayer {
-                            scaleX = selectionFraction
-                            alpha = selectionFraction
+                            val distance = ((pagerState.currentPage + pagerState.currentPageOffsetFraction) - index).absoluteValue
+                            val f = (1f - distance).coerceIn(0f, 1f)
+                            scaleX = f
+                            alpha = f
                         }
                         .background(
                             color = primaryColor,

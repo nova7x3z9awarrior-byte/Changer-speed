@@ -22,14 +22,15 @@ import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import android.graphics.BitmapShader
+import android.graphics.Matrix
+import android.graphics.Shader
 import androidx.compose.runtime.*
-import androidx.compose.runtime.snapshots.SnapshotStateMap
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size as ComposeSize
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
@@ -37,16 +38,18 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.ImageBitmapConfig
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.ShaderBrush
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.VectorPainter
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.IntOffset
-import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.example.musicspeed.core.util.DevicePerformanceProfile
 import com.example.musicspeed.core.util.HardwareTierSpec
@@ -137,6 +140,15 @@ object AlbumArtCache {
         }
     }
 
+    private class CachedShaderEntry(
+        val bitmap: ImageBitmap,
+        val brush: ShaderBrush
+    )
+
+    // Bounded LruCache of pre-scaled BitmapShader brushes keyed by "<cacheKey>_<w>x<h>" so
+    // fast-scrolling LazyColumn rows reuse exact ShaderBrush objects without allocating Matrix/BitmapShader.
+    private val shaderCache = object : LruCache<String, CachedShaderEntry>(256) {}
+
     private val missingKeys: MutableSet<String> = Collections.synchronizedSet(HashSet())
     private val diskWriteCounter = AtomicInteger(0)
 
@@ -160,17 +172,21 @@ object AlbumArtCache {
     fun onTrimMemory(level: Int) {
         when {
             level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE -> {
+                shaderCache.evictAll()
                 memoryCache.evictAll()
             }
             level >= ComponentCallbacks2.TRIM_MEMORY_MODERATE ||
                 level == ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN -> {
+                shaderCache.trimToSize(64)
                 memoryCache.trimToSize(maxCacheKb / 4)
             }
             level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL -> {
+                shaderCache.evictAll()
                 memoryCache.trimToSize(maxCacheKb / 4)
                 if (missingKeys.size > 1500) missingKeys.clear()
             }
             level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW -> {
+                shaderCache.trimToSize(128)
                 memoryCache.trimToSize(maxCacheKb / 2)
             }
             else -> {
@@ -297,6 +313,7 @@ object AlbumArtCache {
     }
 
     fun clearCache(context: Context): Long {
+        shaderCache.evictAll()
         memoryCache.evictAll()
         missingKeys.clear()
         val appContext = context.applicationContext ?: context
@@ -310,6 +327,45 @@ object AlbumArtCache {
             }
         }
         return cleared
+    }
+
+    fun getCachedByKey(key: String?): ImageBitmap? {
+        if (key.isNullOrBlank()) return null
+        return memoryCache.get(key)
+    }
+
+    fun getOrCreateShaderBrush(
+        key: String,
+        img: ImageBitmap,
+        dstWidthPx: Int,
+        dstHeightPx: Int
+    ): ShaderBrush {
+        val shaderKey = "${key}_${dstWidthPx}x${dstHeightPx}"
+        val existing = shaderCache.get(shaderKey)
+        if (existing != null && existing.bitmap === img) {
+            return existing.brush
+        }
+        val iw = img.width.toFloat()
+        val ih = img.height.toFloat()
+        val dstW = dstWidthPx.toFloat().coerceAtLeast(1f)
+        val dstH = dstHeightPx.toFloat().coerceAtLeast(1f)
+        val scale = max(dstW / iw, dstH / ih)
+        val dx = (dstW - iw * scale) * 0.5f
+        val dy = (dstH - ih * scale) * 0.5f
+        val matrix = Matrix().apply {
+            setScale(scale, scale)
+            postTranslate(dx, dy)
+        }
+        val bitmapShader = BitmapShader(
+            img.asAndroidBitmap(),
+            Shader.TileMode.CLAMP,
+            Shader.TileMode.CLAMP
+        ).apply {
+            setLocalMatrix(matrix)
+        }
+        val brush = ShaderBrush(bitmapShader)
+        shaderCache.put(shaderKey, CachedShaderEntry(img, brush))
+        return brush
     }
 
     fun getCachedThumbnail(
@@ -620,9 +676,15 @@ fun TrackArtworkBox(
         hardwareSpec.listThumbPx
     }
 
-    // Read memory cache synchronously first so already-decoded covers render immediately with zero flicker
+    // Read memory cache synchronously first; for large artwork containers, also fall back
+    // to any already-decoded list thumbnail immediately so drawer/player opens with zero icon flash.
     val cachedSync = remember(uriString, targetPx, lastModifiedMs) {
         AlbumArtCache.getCachedThumbnail(uriString, albumId, targetPx, lastModifiedMs)
+    }
+    val fallbackThumbSync = remember(uriString, targetPx, lastModifiedMs, cachedSync) {
+        if (cachedSync == null && targetPx > 192 && !uriString.isNullOrBlank()) {
+            AlbumArtCache.getCachedThumbnail(uriString, albumId, 128, lastModifiedMs)
+        } else null
     }
     var asyncBitmap by remember(uriString, targetPx, lastModifiedMs) {
         mutableStateOf<ImageBitmap?>(null)
@@ -648,7 +710,7 @@ fun TrackArtworkBox(
         }
     }
 
-    val img = cachedSync ?: asyncBitmap
+    val img = cachedSync ?: asyncBitmap ?: fallbackThumbSync
     val extras = com.example.ui.theme.LocalStudioThemeExtras.current
     val shape = remember(cornerRadius) { cachedCornerShape(cornerRadius) }
     val baseModifier = if (fillContainer) modifier.fillMaxSize() else modifier.size(size)
@@ -682,17 +744,35 @@ fun TrackArtworkBox(
 }
 
 /**
+ * Per-key snapshot state registry so updating artwork for one list item invalidates
+ * ONLY that item's draw scope rather than all visible rows sharing a SnapshotStateMap.
+ */
+@Stable
+class ArtRevisionRegistry {
+    private val states = HashMap<String, MutableIntState>()
+
+    fun stateFor(key: String): MutableIntState {
+        return states.getOrPut(key) { mutableIntStateOf(0) }
+    }
+
+    fun bump(key: String) {
+        val st = stateFor(key)
+        st.intValue = st.intValue + 1
+    }
+}
+
+/**
  * Centralized idle-only artwork loader for LazyColumn lists.
  * Zero disk/MMR work occurs while [listState.isScrollInProgress] is true or during rapid
  * up/down direction reversals (< 130ms settle window). Only newly decoded item keys update
- * [artRevisionMap], invalidating solely the affected row's Draw phase without recomposing rows.
+ * [artRevisionRegistry], invalidating solely the affected row's Draw phase without recomposing rows.
  */
 @Composable
 fun <T> ViewportArtworkEffect(
     listState: LazyListState,
     items: List<T>,
     targetPx: Int,
-    artRevisionMap: SnapshotStateMap<String, Int>,
+    artRevisionRegistry: ArtRevisionRegistry,
     uriProvider: (T) -> String?,
     albumIdProvider: (T) -> Long,
     lastModifiedProvider: (T) -> Long,
@@ -761,7 +841,7 @@ fun <T> ViewportArtworkEffect(
                             )
                         }
                         if (decoded != null) {
-                            artRevisionMap[key] = (artRevisionMap[key] ?: 0) + 1
+                            artRevisionRegistry.bump(key)
                         }
                     }
                 }.awaitAll()
@@ -771,8 +851,9 @@ fun <T> ViewportArtworkEffect(
 }
 
 /**
- * Single-leaf-node artwork renderer for dense LazyColumn rows.
- * Eliminates child Box/Image/Icon subtrees, Modifier.clip GPU layers, and per-row coroutines.
+ * Single-leaf-node hardware-friendly artwork renderer for dense LazyColumn rows.
+ * Eliminates child Box/Image/Icon subtrees, Modifier.clip GPU layers, stencil clipPath(),
+ * and per-row coroutines by rendering cached thumbnails in a single drawRoundRect(ShaderBrush).
  */
 @Composable
 fun TrackRowArtworkLeaf(
@@ -785,82 +866,57 @@ fun TrackRowArtworkLeaf(
     tileBgColor: Color,
     iconTintColor: Color,
     fallbackPainter: VectorPainter,
-    artRevisionProvider: ((String) -> Int)? = null,
+    artRevisionRegistry: ArtRevisionRegistry? = null,
     modifier: Modifier = Modifier
 ) {
-    val cacheKey = if (uriString.isNullOrBlank()) null else AlbumArtCache.cacheKey(uriString, targetPx, lastModifiedMs)
+    val cacheKey = remember(uriString, targetPx, lastModifiedMs) {
+        if (uriString.isNullOrBlank()) null else AlbumArtCache.cacheKey(uriString, targetPx, lastModifiedMs)
+    }
+    val revisionState = remember(cacheKey, artRevisionRegistry) {
+        if (cacheKey != null && artRevisionRegistry != null) {
+            artRevisionRegistry.stateFor(cacheKey)
+        } else null
+    }
 
     Spacer(
         modifier = modifier
             .size(size)
             .drawWithCache {
+                // Reading only this cell's MutableIntState inside drawWithCache rebuilds the cached
+                // ShaderBrush on decode completion without recomposing or relayouting the row.
+                val rev = revisionState?.intValue ?: 0
                 val radiusPx = cornerRadius.toPx()
-                val clipPathObj = if (radiusPx > 0f) {
-                    Path().apply {
-                        addRoundRect(
-                            RoundRect(
-                                left = 0f,
-                                top = 0f,
-                                right = this@drawWithCache.size.width,
-                                bottom = this@drawWithCache.size.height,
-                                cornerRadius = CornerRadius(radiusPx, radiusPx)
-                            )
-                        )
-                    }
-                } else null
-
+                val cornerRadiusObj = CornerRadius(radiusPx, radiusPx)
                 val iconSidePx = this.size.width * 0.48f
                 val iconOffset = (this.size.width - iconSidePx) * 0.5f
                 val iconColorFilter = ColorFilter.tint(iconTintColor)
+
+                val img = AlbumArtCache.getCachedByKey(cacheKey)
                 val dstW = this.size.width.roundToInt().coerceAtLeast(1)
                 val dstH = this.size.height.roundToInt().coerceAtLeast(1)
+                val shaderBrush = if (cacheKey != null && img != null && img.width > 0 && img.height > 0) {
+                    AlbumArtCache.getOrCreateShaderBrush(cacheKey, img, dstW, dstH)
+                } else null
 
                 onDrawBehind {
-                    // Observing only this row's cache key revision invalidates Draw without recomposition
-                    if (cacheKey != null) {
-                        artRevisionProvider?.invoke(cacheKey)
-                    }
-                    val img = if (uriString != null) {
-                        AlbumArtCache.getCachedThumbnail(uriString, albumId, targetPx, lastModifiedMs)
-                    } else null
-
-                    if (clipPathObj != null) {
-                        drawPath(clipPathObj, tileBgColor)
-                    } else {
-                        drawRect(tileBgColor)
-                    }
-
-                    if (img != null) {
-                        val iw = img.width
-                        val ih = img.height
-                        val srcSize: IntSize
-                        val srcOffset: IntOffset
-                        if (iw > 0 && ih > 0 && iw != ih) {
-                            val side = minOf(iw, ih)
-                            srcOffset = IntOffset((iw - side) / 2, (ih - side) / 2)
-                            srcSize = IntSize(side, side)
-                        } else {
-                            srcOffset = IntOffset.Zero
-                            srcSize = IntSize(iw, ih)
-                        }
-                        if (clipPathObj != null) {
-                            clipPath(clipPathObj) {
-                                drawImage(
-                                    image = img,
-                                    srcOffset = srcOffset,
-                                    srcSize = srcSize,
-                                    dstSize = IntSize(dstW, dstH)
-                                )
-                            }
-                        } else {
-                            drawImage(
-                                image = img,
-                                srcOffset = srcOffset,
-                                srcSize = srcSize,
-                                dstSize = IntSize(dstW, dstH)
+                    if (rev >= 0 && shaderBrush != null) {
+                        if (radiusPx > 0f) {
+                            drawRoundRect(
+                                brush = shaderBrush,
+                                cornerRadius = cornerRadiusObj
                             )
+                        } else {
+                            drawRect(brush = shaderBrush)
                         }
                     } else {
+                        if (radiusPx > 0f) {
+                            drawRoundRect(
+                                color = tileBgColor,
+                                cornerRadius = cornerRadiusObj
+                            )
+                        } else {
+                            drawRect(color = tileBgColor)
+                        }
                         translate(left = iconOffset, top = iconOffset) {
                             with(fallbackPainter) {
                                 draw(
@@ -880,47 +936,139 @@ fun PlaylistCollageArtwork(
     tracks: List<TrackEntity>,
     size: Dp = 52.dp,
     cornerRadius: Dp = 6.dp,
-    fallbackIcon: ImageVector = Icons.AutoMirrored.Rounded.QueueMusic
+    fallbackIcon: ImageVector = Icons.AutoMirrored.Rounded.QueueMusic,
+    artRevisionRegistry: ArtRevisionRegistry? = null
 ) {
+    val context = LocalContext.current
+    val extras = com.example.ui.theme.LocalStudioThemeExtras.current
+    val hardwareSpec = remember(context) { DevicePerformanceProfile.resolve(context) }
+    val targetPx = hardwareSpec.listThumbPx
     val previewTracks = remember(tracks) { tracks.take(4) }
-    if (previewTracks.isEmpty()) {
-        TrackArtworkBox(
-            uriString = null,
-            size = size,
-            cornerRadius = cornerRadius,
-            fallbackIcon = fallbackIcon
-        )
-        return
-    }
+
     if (previewTracks.size < 4) {
-        val first = previewTracks.first()
-        TrackArtworkBox(
-            uriString = first.uriString,
-            albumId = first.albumId,
-            lastModifiedMs = first.lastModifiedMs,
-            albumName = first.album,
+        val first = previewTracks.firstOrNull()
+        val painter = androidx.compose.ui.graphics.vector.rememberVectorPainter(
+            if (first == null) fallbackIcon else Icons.Rounded.Album
+        )
+        TrackRowArtworkLeaf(
+            uriString = first?.uriString,
+            albumId = first?.albumId ?: 0L,
+            lastModifiedMs = first?.lastModifiedMs ?: 0L,
+            targetPx = targetPx,
             size = size,
             cornerRadius = cornerRadius,
-            fallbackIcon = Icons.Rounded.Album
+            tileBgColor = extras.iconTileBg,
+            iconTintColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
+            fallbackPainter = painter,
+            artRevisionRegistry = artRevisionRegistry
         )
         return
     }
 
-    val half = size / 2
-    val shape = remember(cornerRadius) { cachedCornerShape(cornerRadius) }
-    Column(
-        modifier = Modifier
-            .size(size)
-            .clip(shape)
-            .background(MaterialTheme.colorScheme.surfaceVariant)
-    ) {
-        Row(modifier = Modifier.weight(1f)) {
-            TrackArtworkBox(previewTracks[0].uriString, previewTracks[0].albumId, previewTracks[0].lastModifiedMs, previewTracks[0].album, size = half, cornerRadius = 0.dp)
-            TrackArtworkBox(previewTracks[1].uriString, previewTracks[1].albumId, previewTracks[1].lastModifiedMs, previewTracks[1].album, size = half, cornerRadius = 0.dp)
+    val scrollSignal = LocalArtworkScrollSignal.current
+    val keys = remember(previewTracks, targetPx) {
+        previewTracks.map { AlbumArtCache.cacheKey(it.uriString, targetPx, it.lastModifiedMs) }
+    }
+    val localRevision = remember(keys) { mutableIntStateOf(0) }
+
+    LaunchedEffect(keys) {
+        val missingIndices = keys.indices.filter { idx ->
+            val t = previewTracks[idx]
+            AlbumArtCache.getCachedByKey(keys[idx]) == null &&
+                !AlbumArtCache.isKnownMissing(t.uriString, t.albumId, targetPx, t.lastModifiedMs)
         }
-        Row(modifier = Modifier.weight(1f)) {
-            TrackArtworkBox(previewTracks[2].uriString, previewTracks[2].albumId, previewTracks[2].lastModifiedMs, previewTracks[2].album, size = half, cornerRadius = 0.dp)
-            TrackArtworkBox(previewTracks[3].uriString, previewTracks[3].albumId, previewTracks[3].lastModifiedMs, previewTracks[3].album, size = half, cornerRadius = 0.dp)
+        if (missingIndices.isEmpty()) return@LaunchedEffect
+        for (idx in missingIndices) {
+            val t = previewTracks[idx]
+            val bmp = AlbumArtCache.loadThumbnailBitmap(
+                context = context,
+                uriString = t.uriString,
+                albumId = t.albumId,
+                targetPx = targetPx,
+                lastModifiedMs = t.lastModifiedMs,
+                albumName = t.album,
+                scrollSignal = scrollSignal
+            )
+            if (bmp != null) {
+                localRevision.intValue = localRevision.intValue + 1
+            }
         }
     }
+
+    val tileBgColor = extras.iconTileBg
+    val fallbackPainter = androidx.compose.ui.graphics.vector.rememberVectorPainter(Icons.Rounded.MusicNote)
+    val iconTintColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f)
+
+    Spacer(
+        modifier = Modifier
+            .size(size)
+            .drawWithCache {
+                val rev = localRevision.intValue
+                val radiusPx = cornerRadius.toPx()
+                val totalW = this.size.width.roundToInt().coerceAtLeast(2)
+                val totalH = this.size.height.roundToInt().coerceAtLeast(2)
+                val halfW = totalW / 2
+                val halfH = totalH / 2
+                val clipPath = if (radiusPx > 0f) {
+                    Path().apply {
+                        addRoundRect(
+                            androidx.compose.ui.geometry.RoundRect(
+                                left = 0f,
+                                top = 0f,
+                                right = this@drawWithCache.size.width,
+                                bottom = this@drawWithCache.size.height,
+                                cornerRadius = CornerRadius(radiusPx, radiusPx)
+                            )
+                        )
+                    }
+                } else null
+                val bitmaps = Array(4) { i -> AlbumArtCache.getCachedByKey(keys[i]) }
+                val iconFilter = ColorFilter.tint(iconTintColor)
+                val qIconPx = (halfW * 0.48f).coerceAtLeast(8f)
+
+                onDrawBehind {
+                    val drawQuadrants: () -> Unit = {
+                        drawRect(color = tileBgColor)
+                        for (i in 0 until 4) {
+                            val col = i and 1
+                            val row = i ushr 1
+                            val dstX = if (col == 0) 0 else halfW
+                            val dstY = if (row == 0) 0 else halfH
+                            val dstW = if (col == 0) halfW else (totalW - halfW)
+                            val dstH = if (row == 0) halfH else (totalH - halfH)
+                            val bmp = if (rev >= 0) bitmaps[i] else null
+                            if (bmp != null && bmp.width > 0 && bmp.height > 0) {
+                                val side = minOf(bmp.width, bmp.height)
+                                val srcX = (bmp.width - side) / 2
+                                val srcY = (bmp.height - side) / 2
+                                drawImage(
+                                    image = bmp,
+                                    srcOffset = IntOffset(srcX, srcY),
+                                    srcSize = IntSize(side, side),
+                                    dstOffset = IntOffset(dstX, dstY),
+                                    dstSize = IntSize(dstW, dstH)
+                                )
+                            } else {
+                                val offX = dstX + (dstW - qIconPx) * 0.5f
+                                val offY = dstY + (dstH - qIconPx) * 0.5f
+                                translate(left = offX, top = offY) {
+                                    with(fallbackPainter) {
+                                        draw(
+                                            size = ComposeSize(qIconPx, qIconPx),
+                                            colorFilter = iconFilter
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (clipPath != null) {
+                        clipPath(clipPath) { drawQuadrants() }
+                    } else {
+                        drawQuadrants()
+                    }
+                }
+            }
+    )
 }

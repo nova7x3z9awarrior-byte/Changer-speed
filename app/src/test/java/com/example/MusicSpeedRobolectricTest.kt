@@ -1,7 +1,9 @@
 package com.example
 
 import android.content.Context
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.getValue
@@ -9,10 +11,12 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import com.example.musicspeed.core.ui.ArtRevisionRegistry
 import com.example.musicspeed.core.ui.CompactEffectSliderRow
 import com.example.musicspeed.data.local.AppDatabase
 import com.example.musicspeed.data.local.entity.CustomReverbPresetEntity
@@ -36,8 +40,10 @@ import com.example.musicspeed.MusicSpeedApplication
 import com.example.musicspeed.feature.AiModelEntry
 import com.example.musicspeed.feature.DrawerSection
 import com.example.musicspeed.feature.MainViewModel
+import com.example.musicspeed.feature.MediaGroup
 import com.example.musicspeed.feature.StorageUsageBreakdown
 import com.example.musicspeed.feature.library.DrawerMotionState
+import com.example.musicspeed.feature.library.GroupListBody
 import com.example.musicspeed.feature.library.HalfScreenNavigationOverlay
 import com.example.musicspeed.feature.library.LibraryScreen
 import com.example.musicspeed.feature.library.TrackListBody
@@ -715,5 +721,196 @@ class MusicSpeedRobolectricTest {
         }
         composeRule.waitForIdle()
         assertEquals(0L, viewModel.playerPositionMs.value)
+    }
+
+    @Test
+    fun `player overlay blocks taps and drags from clicking underlying library rows or three-dot buttons`() {
+        val app = ApplicationProvider.getApplicationContext<MusicSpeedApplication>()
+        val viewModel = MainViewModel(app)
+        val sampleTracks = (1..12).map { idx ->
+            TrackEntity(
+                id = "bg_track_$idx",
+                uriString = "file:///music/bg_song_$idx.mp3",
+                title = "Background Song $idx",
+                artist = "Artist $idx",
+                album = "Album $idx",
+                durationMs = 180_000L,
+                format = "MP3",
+                sizeBytes = 3_000_000L
+            )
+        }
+        var playedTrackId: String? = null
+        var sharedTrackId: String? = null
+        var minimizedCount = 0
+
+        composeRule.setContent {
+            MusicSpeedTheme {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    TrackListBody(
+                        tracks = sampleTracks,
+                        currentTrackId = null,
+                        favoriteIds = emptySet(),
+                        emptyTitle = "Empty",
+                        emptySubtitle = "None",
+                        onPlayTrack = { playedTrackId = it.id },
+                        onAddToPlaylist = {},
+                        onToggleFavorite = {},
+                        onShareTrack = { sharedTrackId = it.id },
+                        onShowDetails = {},
+                        onHideTrack = {},
+                        onDeleteTrack = {},
+                        onPlayNext = {},
+                        onAddToQueue = {},
+                        onScan = {},
+                        onImport = {}
+                    )
+                    PlayerScreen(
+                        viewModel = viewModel,
+                        onMinimizeToLibrary = { minimizedCount++ }
+                    )
+                }
+            }
+        }
+
+        composeRule.waitForIdle()
+
+        // Capture exact screen coordinates of an underlying song row & 3-dot button behind PlayerScreen
+        val targetMenuBounds = composeRule.onNodeWithTag("track_menu_bg_track_6", useUnmergedTree = true)
+            .fetchSemanticsNode().boundsInRoot
+        val targetRowBounds = composeRule.onNodeWithTag("track_row_bg_track_5", useUnmergedTree = true)
+            .fetchSemanticsNode().boundsInRoot
+        val rootBounds = composeRule.onRoot().fetchSemanticsNode().boundsInRoot
+
+        // Tap PlayerScreen directly over the underlying three-dot button and underlying song row
+        composeRule.onRoot().performTouchInput {
+            click(Offset(targetMenuBounds.center.x - rootBounds.left, targetMenuBounds.center.y - rootBounds.top))
+            click(Offset(targetRowBounds.center.x - rootBounds.left, targetRowBounds.center.y - rootBounds.top))
+        }
+        composeRule.waitForIdle()
+
+        // Also tap across the open studio space directly
+        composeRule.onNodeWithTag("player_open_studio_space").performTouchInput {
+            click(center)
+            click(Offset(right - 36f, centerY))
+        }
+        composeRule.waitForIdle()
+
+        assertNull(playedTrackId)
+        assertNull(sharedTrackId)
+        composeRule.onNodeWithTag("menu_share_bg_track_6").assertDoesNotExist()
+
+        // Verify PlayerScreen header swipe and minimize button still function normally
+        composeRule.onNodeWithTag("player_header_swipe_area").performTouchInput {
+            swipeDown(startY = centerY, endY = bottom + 220f, durationMillis = 120L)
+        }
+        composeRule.waitForIdle()
+        assertTrue(minimizedCount >= 1)
+    }
+
+    @Test
+    fun `art revision registry isolates per-key state increments`() {
+        val registry = ArtRevisionRegistry()
+        val stateA = registry.stateFor("key_a")
+        val stateB = registry.stateFor("key_b")
+        assertEquals(0, stateA.intValue)
+        assertEquals(0, stateB.intValue)
+
+        registry.bump("key_a")
+        assertEquals(1, stateA.intValue)
+        assertEquals(0, stateB.intValue)
+        assertSame(stateA, registry.stateFor("key_a"))
+    }
+
+    @Test
+    fun `track list shows skeleton loading instead of no music found while loading`() {
+        composeRule.setContent {
+            MusicSpeedTheme(uiAnimationsEnabled = false) {
+                TrackListBody(
+                    tracks = emptyList(),
+                    currentTrackId = null,
+                    favoriteIds = emptySet(),
+                    emptyTitle = "No music found",
+                    emptySubtitle = "Scan your device or open audio files.",
+                    onPlayTrack = {},
+                    onAddToPlaylist = {},
+                    onToggleFavorite = {},
+                    onShareTrack = {},
+                    onShowDetails = {},
+                    onHideTrack = {},
+                    onDeleteTrack = {},
+                    onPlayNext = {},
+                    onAddToQueue = {},
+                    onScan = {},
+                    onImport = {},
+                    isLoading = true
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("library_skeleton_loading").assertExists()
+        composeRule.onNodeWithText("No music found").assertDoesNotExist()
+        composeRule.onNodeWithTag("empty_scan_button").assertDoesNotExist()
+    }
+
+    @Test
+    fun `group list three-dot menu opens and triggers play all callback`() {
+        val track = TrackEntity(
+            id = "alb_t1",
+            uriString = "file:///music/alb_1.mp3",
+            title = "Opening Track",
+            artist = "Synth Lab",
+            album = "Midnight Drive",
+            durationMs = 200_000L,
+            format = "MP3",
+            sizeBytes = 4_000_000L
+        )
+        val group = MediaGroup(name = "Midnight Drive", tracks = listOf(track))
+        var playedAllGroup: MediaGroup? = null
+
+        composeRule.setContent {
+            MusicSpeedTheme {
+                GroupListBody(
+                    groups = listOf(group),
+                    isAlbum = true,
+                    emptyMessage = "No albums available yet.",
+                    onSelectGroup = {},
+                    onScan = {},
+                    onImport = {},
+                    onPlayAllGroup = { playedAllGroup = it }
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("group_menu_Midnight Drive").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("group_menu_play_all_Midnight Drive").performClick()
+        composeRule.waitForIdle()
+        assertEquals("Midnight Drive", playedAllGroup?.name)
+    }
+
+    @Test
+    fun `single left-edge swipe opens 3-bar drawer menu cleanly without getting stuck`() {
+        val app = ApplicationProvider.getApplicationContext<MusicSpeedApplication>()
+        val viewModel = MainViewModel(app)
+
+        composeRule.setContent {
+            MusicSpeedTheme(uiAnimationsEnabled = false) {
+                LibraryScreen(
+                    viewModel = viewModel,
+                    onOpenPlayer = {},
+                    onOpenSettings = {}
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("half_screen_drawer").assertDoesNotExist()
+        composeRule.onNodeWithTag("drawer_left_edge_swipe_zone").performTouchInput {
+            swipeRight(startX = 8f, endX = 110f, durationMillis = 90L)
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("half_screen_drawer").assertExists()
     }
 }

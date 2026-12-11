@@ -283,7 +283,7 @@ object AudioDecoder {
         isPlaybackActive: (() -> Boolean)? = null
     ) = withContext(Dispatchers.IO) {
         val prevPriority = runCatching { android.os.Process.getThreadPriority(android.os.Process.myTid()) }.getOrNull()
-        runCatching { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_AUDIO) }
+        runCatching { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_MORE_FAVORABLE) }
         var isBackgroundPriority = false
         val uri = Uri.parse(uriString)
         val extractor = MediaExtractor()
@@ -399,7 +399,7 @@ object AudioDecoder {
                     val seekMs = controller.pollSeekMs()
                     if (seekMs >= 0L) {
                         if (isBackgroundPriority) {
-                            runCatching { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_AUDIO) }
+                            runCatching { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_MORE_FAVORABLE) }
                             isBackgroundPriority = false
                         }
                         boostUntilNextFlush = true

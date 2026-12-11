@@ -1,16 +1,12 @@
 package com.example.musicspeed.core.ui
 
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.toggleable
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -21,12 +17,13 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -66,11 +63,13 @@ fun StudioSleekTrackSlider(
     accentHoverColor: Color = LocalStudioThemeExtras.current.accentHover,
     trackColor: Color = LocalStudioThemeExtras.current.trackBg,
     thumbRingColor: Color = MaterialTheme.colorScheme.background,
-    tickColor: Color = Color(0xFF46505E)
+    tickColor: Color = Color(0xFF46505E),
+    fractionProvider: (() -> Float)? = null
 ) {
-    val clampedFraction = fraction.coerceIn(0f, 1f)
+    val staticClamped = fraction.coerceIn(0f, 1f)
     val latestOnChange by rememberUpdatedState(onFractionChange)
     val latestOnFinished by rememberUpdatedState(onChangeFinished)
+    val latestProvider by rememberUpdatedState(fractionProvider)
     var isDragging by remember { mutableStateOf(false) }
 
     Canvas(
@@ -78,7 +77,7 @@ fun StudioSleekTrackSlider(
             .height(36.dp)
             .semantics(mergeDescendants = true) {
                 progressBarRangeInfo = androidx.compose.ui.semantics.ProgressBarRangeInfo(
-                    current = clampedFraction,
+                    current = (latestProvider?.invoke() ?: staticClamped).coerceIn(0f, 1f),
                     range = 0f..1f
                 )
                 setProgress { target ->
@@ -126,6 +125,7 @@ fun StudioSleekTrackSlider(
                 )
             }
     ) {
+        val clampedFraction = (latestProvider?.invoke() ?: staticClamped).coerceIn(0f, 1f)
         val padPx = 8.dp.toPx()
         val usableW = (size.width - padPx * 2f).coerceAtLeast(1f)
         val centerY = size.height * 0.5f
@@ -194,8 +194,11 @@ fun StudioSleekTrackSlider(
     }
 }
 
+private val SwitchInactiveBorderColor = Color(0xFF48525E)
+
 /**
- * Custom rounded-square studio switch matching the Reverb switch in the mockup.
+ * Custom rounded-square studio switch rendered in a single drawBehind pass with one Animatable
+ * so toggling or mounting 8+ switches never runs parallel color/dp coroutines or clip layers.
  */
 @Composable
 fun StudioSquareSwitch(
@@ -205,54 +208,67 @@ fun StudioSquareSwitch(
 ) {
     val extras = LocalStudioThemeExtras.current
     val animEnabled = extras.uiAnimationsEnabled
-    val trackFill by animateColorAsState(
-        targetValue = if (checked) MaterialTheme.colorScheme.primary else extras.trackBg,
-        animationSpec = tween(durationMillis = if (animEnabled) 180 else 0),
-        label = "switch_fill"
-    )
-    val borderColor by animateColorAsState(
-        targetValue = if (checked) MaterialTheme.colorScheme.primary else Color(0xFF48525E),
-        animationSpec = tween(durationMillis = if (animEnabled) 180 else 0),
-        label = "switch_border"
-    )
-    val knobColor by animateColorAsState(
-        targetValue = if (checked) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-        animationSpec = tween(durationMillis = if (animEnabled) 180 else 0),
-        label = "switch_knob"
-    )
-    val knobOffset: Dp by animateDpAsState(
-        targetValue = if (checked) 25.dp else 4.dp,
-        animationSpec = tween(durationMillis = if (animEnabled) 180 else 0),
-        label = "switch_offset"
-    )
+    val primaryColor = MaterialTheme.colorScheme.primary
+    val onPrimaryColor = MaterialTheme.colorScheme.onPrimary
+    val onSurfaceVariantColor = MaterialTheme.colorScheme.onSurfaceVariant
+    val inactiveTrackColor = extras.trackBg
 
-    Box(
-        contentAlignment = Alignment.CenterStart,
+    val progress = remember { Animatable(if (checked) 1f else 0f) }
+    LaunchedEffect(checked, animEnabled) {
+        val target = if (checked) 1f else 0f
+        if (!animEnabled) {
+            progress.snapTo(target)
+        } else if (progress.targetValue != target) {
+            progress.animateTo(target, animationSpec = tween(durationMillis = 180))
+        }
+    }
+
+    Spacer(
         modifier = modifier
-            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+            .size(width = 48.dp, height = 48.dp)
             .toggleable(
                 value = checked,
                 role = Role.Switch,
                 onValueChange = onCheckedChange
             )
-    ) {
-        Box(
-            modifier = Modifier
-                .size(width = 48.dp, height = 28.dp)
-                .clip(RoundedCornerShape(9.dp))
-                .background(trackFill)
-                .border(2.dp, borderColor, RoundedCornerShape(9.dp)),
-            contentAlignment = Alignment.CenterStart
-        ) {
-            Box(
-                modifier = Modifier
-                    .offset(x = knobOffset)
-                    .size(18.dp)
-                    .clip(RoundedCornerShape(5.dp))
-                    .background(knobColor)
-            )
-        }
-    }
+            .drawBehind {
+                val t = progress.value.coerceIn(0f, 1f)
+                val trackW = 48.dp.toPx()
+                val trackH = 28.dp.toPx()
+                val trackTop = (size.height - trackH) * 0.5f
+                val trackCorner = CornerRadius(9.dp.toPx(), 9.dp.toPx())
+                val borderPx = 2.dp.toPx()
+
+                val fillColor = lerp(inactiveTrackColor, primaryColor, t)
+                val borderColor = lerp(SwitchInactiveBorderColor, primaryColor, t)
+                val knobColor = lerp(onSurfaceVariantColor, onPrimaryColor, t)
+
+                drawRoundRect(
+                    color = fillColor,
+                    topLeft = Offset(0f, trackTop),
+                    size = Size(trackW, trackH),
+                    cornerRadius = trackCorner
+                )
+                drawRoundRect(
+                    color = borderColor,
+                    topLeft = Offset(borderPx * 0.5f, trackTop + borderPx * 0.5f),
+                    size = Size(trackW - borderPx, trackH - borderPx),
+                    cornerRadius = trackCorner,
+                    style = Stroke(width = borderPx)
+                )
+
+                val knobSize = 18.dp.toPx()
+                val knobX = (4.dp + 21.dp * t).toPx()
+                val knobY = trackTop + (trackH - knobSize) * 0.5f
+                val knobCorner = CornerRadius(5.dp.toPx(), 5.dp.toPx())
+                drawRoundRect(
+                    color = knobColor,
+                    topLeft = Offset(knobX, knobY),
+                    size = Size(knobSize, knobSize),
+                    cornerRadius = knobCorner
+                )
+            }
+    )
 }
 
 /**
@@ -328,6 +344,40 @@ fun CompactEffectSliderRow(
         }
     }
 
+    val titleLargeStyle = MaterialTheme.typography.titleMedium
+    val bodyLargeStyle = MaterialTheme.typography.bodyLarge
+    val headerLabelStyle = remember(titleLargeStyle, fontScale) {
+        titleLargeStyle.copy(
+            fontFamily = ChakraPetchFontFamily,
+            fontSize = (17f * fontScale).sp,
+            fontWeight = FontWeight.SemiBold,
+            letterSpacing = 0.35.sp
+        )
+    }
+    val headerValueStyle = remember(titleLargeStyle, fontScale) {
+        titleLargeStyle.copy(
+            fontFamily = ChakraPetchFontFamily,
+            fontSize = (17f * fontScale).sp,
+            fontWeight = FontWeight.Bold,
+            fontFeatureSettings = "tnum"
+        )
+    }
+    val compactLabelStyle = remember(bodyLargeStyle, fontScale) {
+        bodyLargeStyle.copy(
+            fontFamily = ChakraPetchFontFamily,
+            fontSize = (14.5f * fontScale).sp,
+            fontWeight = FontWeight.Medium
+        )
+    }
+    val compactValueStyle = remember(bodyLargeStyle, fontScale) {
+        bodyLargeStyle.copy(
+            fontFamily = ChakraPetchFontFamily,
+            fontSize = (14.5f * fontScale).sp,
+            fontWeight = FontWeight.SemiBold,
+            fontFeatureSettings = "tnum"
+        )
+    }
+
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -343,12 +393,7 @@ fun CompactEffectSliderRow(
             ) {
                 Text(
                     text = label,
-                    style = MaterialTheme.typography.titleMedium.copy(
-                        fontFamily = ChakraPetchFontFamily,
-                        fontSize = (17f * fontScale).sp,
-                        fontWeight = FontWeight.SemiBold,
-                        letterSpacing = 0.35.sp
-                    ),
+                    style = headerLabelStyle,
                     color = labelColor,
                     modifier = Modifier.weight(1f)
                 )
@@ -360,12 +405,7 @@ fun CompactEffectSliderRow(
                 ) {
                     Text(
                         text = formattedValue,
-                        style = MaterialTheme.typography.titleMedium.copy(
-                            fontFamily = ChakraPetchFontFamily,
-                            fontSize = (17f * fontScale).sp,
-                            fontWeight = FontWeight.Bold,
-                            fontFeatureSettings = "tnum"
-                        ),
+                        style = headerValueStyle,
                         color = accentColor
                     )
                 }
@@ -398,21 +438,12 @@ fun CompactEffectSliderRow(
             ) {
                 Text(
                     text = label,
-                    style = MaterialTheme.typography.bodyLarge.copy(
-                        fontFamily = ChakraPetchFontFamily,
-                        fontSize = (14.5f * fontScale).sp,
-                        fontWeight = FontWeight.Medium
-                    ),
+                    style = compactLabelStyle,
                     color = labelColor
                 )
                 Text(
                     text = formattedValue,
-                    style = MaterialTheme.typography.bodyLarge.copy(
-                        fontFamily = ChakraPetchFontFamily,
-                        fontSize = (14.5f * fontScale).sp,
-                        fontWeight = FontWeight.SemiBold,
-                        fontFeatureSettings = "tnum"
-                    ),
+                    style = compactValueStyle,
                     color = accentColor,
                     modifier = Modifier.testTag("${testTagPrefix}_value_label")
                 )

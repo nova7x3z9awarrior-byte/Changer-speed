@@ -1,0 +1,32 @@
+# Curated Baseline Profile for Music Speed Changer release builds.
+# Pre-compiles Compose UI/Foundation/LazyColumn, Material 3, navigation, and app hot paths
+# via ART AOT + ProfileInstaller on install / app update.
+
+HSPLcom/example/MainActivity;->**(**)**
+HSPLcom/example/MusicSpeedApplication;->**(**)**
+HSPLcom/example/musicspeed/feature/MainNavigationKt;->**(**)**
+HSPLcom/example/musicspeed/feature/MainViewModel;->**(**)**
+HSPLcom/example/musicspeed/feature/library/**->**(**)**
+HSPLcom/example/musicspeed/feature/player/**->**(**)**
+HSPLcom/example/musicspeed/feature/settings/**->**(**)**
+HSPLcom/example/musicspeed/core/ui/**->**(**)**
+HSPLcom/example/musicspeed/playback/**->**(**)**
+HSPLcom/example/musicspeed/dsp/**->**(**)**
+HSPLcom/example/ui/theme/**->**(**)**
+
+HSPLandroidx/compose/runtime/**->**(**)**
+HSPLandroidx/compose/runtime/snapshots/**->**(**)**
+HSPLandroidx/compose/ui/**->**(**)**
+HSPLandroidx/compose/ui/graphics/**->**(**)**
+HSPLandroidx/compose/ui/layout/**->**(**)**
+HSPLandroidx/compose/ui/node/**->**(**)**
+HSPLandroidx/compose/ui/input/pointer/**->**(**)**
+HSPLandroidx/compose/ui/text/**->**(**)**
+HSPLandroidx/compose/foundation/**->**(**)**
+HSPLandroidx/compose/foundation/lazy/**->**(**)**
+HSPLandroidx/compose/foundation/pager/**->**(**)**
+HSPLandroidx/compose/foundation/gestures/**->**(**)**
+HSPLandroidx/compose/foundation/text/**->**(**)**
+HSPLandroidx/compose/material3/**->**(**)**
+HSPLandroidx/navigation/**->**(**)**
+HSPLandroidx/room/**->**(**)**

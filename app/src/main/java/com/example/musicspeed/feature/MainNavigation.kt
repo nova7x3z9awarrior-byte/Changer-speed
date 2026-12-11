@@ -51,57 +51,114 @@ fun MusicSpeedAppShell(
     }
     var playerDragFraction by remember { mutableFloatStateOf(Float.NaN) }
 
+    val animationsEnabledState by rememberUpdatedState(animationsEnabled)
+    val containerHeightState by rememberUpdatedState(containerHeightPx)
+
     fun currentPlayerProgress(): Float {
         val override = playerDragFraction
         return if (override.isNaN()) playerExpandProgress.value else override
     }
 
-    fun openPlayerSmoothly(velocityY: Float = 0f) {
-        val current = currentPlayerProgress().coerceIn(0f, 1f)
-        playerDragFraction = Float.NaN
-        isPlayerVisible = true
-        scope.launch {
-            if (!animationsEnabled) {
-                playerExpandProgress.snapTo(1f)
-                return@launch
-            }
-            if (kotlin.math.abs(playerExpandProgress.value - current) > 0.0005f) {
-                playerExpandProgress.snapTo(current)
-            }
-            val initVel = (-velocityY / containerHeightPx.coerceAtLeast(600f)).coerceIn(-4f, 4f)
-            playerExpandProgress.animateTo(
-                targetValue = 1f,
-                initialVelocity = initVel,
-                animationSpec = spring(
-                    dampingRatio = 0.88f,
-                    stiffness = Spring.StiffnessMediumLow
+    val openPlayerSmoothly = remember(scope) {
+        { velocityY: Float ->
+            val current = currentPlayerProgress().coerceIn(0f, 1f)
+            playerDragFraction = Float.NaN
+            isPlayerVisible = true
+            scope.launch {
+                if (!animationsEnabledState) {
+                    playerExpandProgress.snapTo(1f)
+                    return@launch
+                }
+                if (kotlin.math.abs(playerExpandProgress.value - current) > 0.0005f) {
+                    playerExpandProgress.snapTo(current)
+                }
+                val initVel = (-velocityY / containerHeightState.coerceAtLeast(600f)).coerceIn(-4f, 4f)
+                playerExpandProgress.animateTo(
+                    targetValue = 1f,
+                    initialVelocity = initVel,
+                    animationSpec = spring(
+                        dampingRatio = 0.88f,
+                        stiffness = Spring.StiffnessMediumLow
+                    )
                 )
-            )
+            }
+            Unit
         }
     }
 
-    fun closePlayerSmoothly(velocityY: Float = 0f) {
-        val current = currentPlayerProgress().coerceIn(0f, 1f)
-        playerDragFraction = Float.NaN
-        scope.launch {
-            if (!animationsEnabled) {
-                playerExpandProgress.snapTo(0f)
-                isPlayerVisible = false
-                return@launch
-            }
-            if (kotlin.math.abs(playerExpandProgress.value - current) > 0.0005f) {
-                playerExpandProgress.snapTo(current)
-            }
-            val initVel = (-velocityY / containerHeightPx.coerceAtLeast(600f)).coerceIn(-4f, 4f)
-            playerExpandProgress.animateTo(
-                targetValue = 0f,
-                initialVelocity = initVel,
-                animationSpec = spring(
-                    dampingRatio = 0.92f,
-                    stiffness = Spring.StiffnessMedium
+    val closePlayerSmoothly = remember(scope) {
+        { velocityY: Float ->
+            val current = currentPlayerProgress().coerceIn(0f, 1f)
+            playerDragFraction = Float.NaN
+            scope.launch {
+                if (!animationsEnabledState) {
+                    playerExpandProgress.snapTo(0f)
+                    isPlayerVisible = false
+                    return@launch
+                }
+                if (kotlin.math.abs(playerExpandProgress.value - current) > 0.0005f) {
+                    playerExpandProgress.snapTo(current)
+                }
+                val initVel = (-velocityY / containerHeightState.coerceAtLeast(600f)).coerceIn(-4f, 4f)
+                playerExpandProgress.animateTo(
+                    targetValue = 0f,
+                    initialVelocity = initVel,
+                    animationSpec = spring(
+                        dampingRatio = 0.92f,
+                        stiffness = Spring.StiffnessMedium
+                    )
                 )
-            )
+                isPlayerVisible = false
+            }
+            Unit
+        }
+    }
+
+    val onOpenPlayerAction = remember(openPlayerSmoothly) { { openPlayerSmoothly(0f) } }
+    val onOpenSettingsAction = remember(navController, scope) {
+        {
+            playerDragFraction = Float.NaN
             isPlayerVisible = false
+            scope.launch { playerExpandProgress.snapTo(0f) }
+            navController.navigate(RouteSettings) {
+                launchSingleTop = true
+            }
+        }
+    }
+    val onDragPlayerOpenDeltaAction = remember {
+        { deltaUpY: Float ->
+            val h = containerHeightState
+            if (h > 0f) {
+                isPlayerVisible = true
+                playerDragFraction = ((-deltaUpY) / h).coerceIn(0f, 1f)
+            }
+        }
+    }
+    val onDragPlayerOpenEndAction = remember(openPlayerSmoothly, closePlayerSmoothly) {
+        { shouldOpen: Boolean, velY: Float ->
+            if (shouldOpen || currentPlayerProgress() > 0.16f) {
+                openPlayerSmoothly(velY)
+            } else {
+                closePlayerSmoothly(velY)
+            }
+        }
+    }
+    val onMinimizeToLibraryAction = remember(closePlayerSmoothly) { { closePlayerSmoothly(0f) } }
+    val onDragMinimizeDeltaAction = remember {
+        { deltaDownY: Float ->
+            val h = containerHeightState
+            if (h > 0f) {
+                playerDragFraction = (1f - (deltaDownY / h)).coerceIn(0f, 1f)
+            }
+        }
+    }
+    val onDragMinimizeEndAction = remember(openPlayerSmoothly, closePlayerSmoothly) {
+        { shouldMinimize: Boolean, velY: Float ->
+            if (shouldMinimize || currentPlayerProgress() < 0.84f) {
+                closePlayerSmoothly(velY)
+            } else {
+                openPlayerSmoothly(velY)
+            }
         }
     }
 
@@ -127,28 +184,10 @@ fun MusicSpeedAppShell(
             composable<RouteLibrary> {
                 LibraryScreen(
                     viewModel = viewModel,
-                    onOpenPlayer = { openPlayerSmoothly(0f) },
-                    onOpenSettings = {
-                        playerDragFraction = Float.NaN
-                        isPlayerVisible = false
-                        scope.launch { playerExpandProgress.snapTo(0f) }
-                        navController.navigate(RouteSettings) {
-                            launchSingleTop = true
-                        }
-                    },
-                    onDragPlayerOpenDelta = { deltaUpY ->
-                        if (containerHeightPx > 0f) {
-                            isPlayerVisible = true
-                            playerDragFraction = ((-deltaUpY) / containerHeightPx).coerceIn(0f, 1f)
-                        }
-                    },
-                    onDragPlayerOpenEnd = { shouldOpen, velY ->
-                        if (shouldOpen || currentPlayerProgress() > 0.16f) {
-                            openPlayerSmoothly(velY)
-                        } else {
-                            closePlayerSmoothly(velY)
-                        }
-                    }
+                    onOpenPlayer = onOpenPlayerAction,
+                    onOpenSettings = onOpenSettingsAction,
+                    onDragPlayerOpenDelta = onDragPlayerOpenDeltaAction,
+                    onDragPlayerOpenEnd = onDragPlayerOpenEndAction
                 )
             }
 
@@ -207,19 +246,9 @@ fun MusicSpeedAppShell(
             }
             PlayerScreen(
                 viewModel = viewModel,
-                onMinimizeToLibrary = { closePlayerSmoothly(0f) },
-                onDragMinimizeDelta = { deltaDownY ->
-                    if (containerHeightPx > 0f) {
-                        playerDragFraction = (1f - (deltaDownY / containerHeightPx)).coerceIn(0f, 1f)
-                    }
-                },
-                onDragMinimizeEnd = { shouldMinimize, velY ->
-                    if (shouldMinimize || currentPlayerProgress() < 0.84f) {
-                        closePlayerSmoothly(velY)
-                    } else {
-                        openPlayerSmoothly(velY)
-                    }
-                },
+                onMinimizeToLibrary = onMinimizeToLibraryAction,
+                onDragMinimizeDelta = onDragMinimizeDeltaAction,
+                onDragMinimizeEnd = onDragMinimizeEndAction,
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer {

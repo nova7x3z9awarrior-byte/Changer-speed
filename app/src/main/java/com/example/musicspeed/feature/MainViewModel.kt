@@ -170,10 +170,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _storageUsage = MutableStateFlow(StorageUsageBreakdown())
     val storageUsage: StateFlow<StorageUsageBreakdown> = _storageUsage.asStateFlow()
 
+    private val _hasInitialDbEmission = MutableStateFlow(false)
+    val hasInitialDbEmission: StateFlow<Boolean> = _hasInitialDbEmission.asStateFlow()
+
+    private val _isInitialAutoScanPending = MutableStateFlow(hasAudioPermission())
+
     val isNnapiSupported: Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
 
     val allTracks: StateFlow<List<TrackEntity>> = repo.allTracks
+        .onEach { _hasInitialDbEmission.value = true }
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val isLibraryLoading: StateFlow<Boolean> = combine(
+        allTracks,
+        _hasInitialDbEmission,
+        _isScanning,
+        _isInitialAutoScanPending
+    ) { tracks, dbReady, scanning, autoScanPending ->
+        tracks.isEmpty() && (!dbReady || scanning || autoScanPending)
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, true)
 
     val queueItems: StateFlow<List<QueueItemEntity>> = repo.queueItems
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
@@ -398,24 +413,32 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun autoScanIfPermissionGranted() {
-        if (!hasAudioPermission()) return
+        if (!hasAudioPermission()) {
+            _isInitialAutoScanPending.value = false
+            return
+        }
         if (didAutoScan) return
         didAutoScan = true
+        _isInitialAutoScanPending.value = true
         viewModelScope.launch {
-            val currentSettings = settingsRepo.settingsFlow.first()
-            if (!currentSettings.autoLibraryScanEnabled) {
-                mediaStoreObserver.unregister()
-                return@launch
+            try {
+                val currentSettings = settingsRepo.settingsFlow.first()
+                if (!currentSettings.autoLibraryScanEnabled) {
+                    mediaStoreObserver.unregister()
+                    return@launch
+                }
+                mediaStoreObserver.register()
+                // Brief yield so initial frame & skeleton settle smoothly before storage IO starts
+                delay(120L)
+                val currentSig = repo.getMediaStoreVersionSignature()
+                val savedSig = settingsRepo.lastMediaStoreVersionFlow.first()
+                if (currentSig != null && currentSig == savedSig) {
+                    return@launch
+                }
+                scanDeviceMusicInternal(silentIfUpToDate = true, forceFullCheck = true)
+            } finally {
+                _isInitialAutoScanPending.value = false
             }
-            mediaStoreObserver.register()
-            // Defer so first UI frames & initial compose layout settle cleanly before storage IO begins
-            delay(650L)
-            val currentSig = repo.getMediaStoreVersionSignature()
-            val savedSig = settingsRepo.lastMediaStoreVersionFlow.first()
-            if (currentSig != null && currentSig == savedSig) {
-                return@launch
-            }
-            scanDeviceMusic(silentIfUpToDate = true, forceFullCheck = true)
         }
     }
 
@@ -808,34 +831,41 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun scanDeviceMusic(silentIfUpToDate: Boolean = false, forceFullCheck: Boolean = true) {
         viewModelScope.launch {
-            if (!forceFullCheck) {
-                val sig = repo.getMediaStoreVersionSignature()
-                val prevSig = settingsRepo.lastMediaStoreVersionFlow.first()
-                if (sig != null && sig == prevSig) {
-                    if (!silentIfUpToDate) {
-                        _statusMessage.value = "Library is up to date"
-                    }
-                    return@launch
+            scanDeviceMusicInternal(silentIfUpToDate = silentIfUpToDate, forceFullCheck = forceFullCheck)
+        }
+    }
+
+    private suspend fun scanDeviceMusicInternal(
+        silentIfUpToDate: Boolean = false,
+        forceFullCheck: Boolean = true
+    ) {
+        if (!forceFullCheck) {
+            val sig = repo.getMediaStoreVersionSignature()
+            val prevSig = settingsRepo.lastMediaStoreVersionFlow.first()
+            if (sig != null && sig == prevSig) {
+                if (!silentIfUpToDate) {
+                    _statusMessage.value = "Library is up to date"
+                }
+                return
+            }
+        }
+        _isScanning.value = true
+        try {
+            val count = repo.scanDeviceMediaStoreIncremental()
+            repo.getMediaStoreVersionSignature()?.let { sig ->
+                settingsRepo.setLastMediaStoreVersion(sig)
+            }
+            if (!silentIfUpToDate || count > 0) {
+                _statusMessage.value = if (count > 0) {
+                    "Updated $count audio file(s)"
+                } else {
+                    "Library is up to date"
                 }
             }
-            _isScanning.value = true
-            try {
-                val count = repo.scanDeviceMediaStoreIncremental()
-                repo.getMediaStoreVersionSignature()?.let { sig ->
-                    settingsRepo.setLastMediaStoreVersion(sig)
-                }
-                if (!silentIfUpToDate || count > 0) {
-                    _statusMessage.value = if (count > 0) {
-                        "Updated $count audio file(s)"
-                    } else {
-                        "Library is up to date"
-                    }
-                }
-            } catch (e: Exception) {
-                _statusMessage.value = "Scan error: ${e.message ?: "Unable to read media store"}"
-            } finally {
-                _isScanning.value = false
-            }
+        } catch (e: Exception) {
+            _statusMessage.value = "Scan error: ${e.message ?: "Unable to read media store"}"
+        } finally {
+            _isScanning.value = false
         }
     }
 
@@ -886,6 +916,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
+    fun playTracksList(tracks: List<TrackEntity>) {
+        val first = tracks.firstOrNull() ?: return
+        coordinator.loadAndPlayTrack(
+            track = first,
+            autoPlay = true,
+            contextTrackIds = tracks.map { it.id }
+        )
+    }
+
     fun playNextInQueue(trackId: String) {
         viewModelScope.launch {
             val currentId = playerState.value.currentTrack?.id
@@ -901,10 +940,48 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun playNextTracks(tracks: List<TrackEntity>) {
+        if (tracks.isEmpty()) return
+        viewModelScope.launch {
+            val idsToInsert = tracks.map { it.id }.distinct()
+            val insertSet = idsToInsert.toHashSet()
+            val currentId = playerState.value.currentTrack?.id
+            val existing = queueItems.value.map { it.trackId }.filterNot { it in insertSet }.toMutableList()
+            val insertIdx = if (currentId != null) {
+                val idx = existing.indexOf(currentId)
+                if (idx >= 0) idx + 1 else 0
+            } else 0
+            existing.addAll(insertIdx, idsToInsert)
+            repo.replaceQueue(existing)
+            _statusMessage.value = "Playing ${idsToInsert.size} song(s) next"
+        }
+    }
+
     fun addToQueue(trackId: String) {
         viewModelScope.launch {
             repo.addToQueue(trackId, queueItems.value)
             _statusMessage.value = "Added to queue"
+        }
+    }
+
+    fun addTracksToQueue(tracks: List<TrackEntity>) {
+        if (tracks.isEmpty()) return
+        viewModelScope.launch {
+            val existing = queueItems.value.map { it.trackId }.toMutableList()
+            val existingSet = existing.toHashSet()
+            var added = 0
+            for (t in tracks) {
+                if (existingSet.add(t.id)) {
+                    existing.add(t.id)
+                    added++
+                }
+            }
+            if (added > 0) {
+                repo.replaceQueue(existing)
+                _statusMessage.value = "Added $added song(s) to queue"
+            } else {
+                _statusMessage.value = "Songs already in queue"
+            }
         }
     }
 
@@ -1228,14 +1305,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
+        private val NORM_TITLE_REGEX = Regex("\\s*(\\([0-9]+\\)|[-_ ]+copy)$", RegexOption.IGNORE_CASE)
+        private val MULTI_SPACE_REGEX = Regex("\\s+")
+
         fun findDuplicateGroups(tracks: List<TrackEntity>): List<DuplicateTrackGroup> {
             if (tracks.size < 2) return emptyList()
-            val normTitleRegex = Regex("\\s*(\\([0-9]+\\)|[-_ ]+copy)$", RegexOption.IGNORE_CASE)
-            val spaceRegex = Regex("\\s+")
             fun normalizeTitle(t: String): String =
                 t.trim().lowercase()
-                    .replace(normTitleRegex, "")
-                    .replace(spaceRegex, " ")
+                    .replace(NORM_TITLE_REGEX, "")
+                    .replace(MULTI_SPACE_REGEX, " ")
                     .trim()
                     .ifBlank { t.trim().lowercase() }
 
