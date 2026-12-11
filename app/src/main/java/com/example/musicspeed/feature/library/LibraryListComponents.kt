@@ -26,6 +26,8 @@ import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.flow.StateFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -449,7 +451,6 @@ fun TrackRowItem(
         modifier = Modifier
             .fillMaxWidth()
             .height(styleCache.rowHeightDp)
-            .then(if (isActive) Modifier.background(styleCache.accentTintActive) else Modifier)
             .drawBehind {
                 val y = size.height - styleCache.dividerStrokePx * 0.5f
                 drawLine(
@@ -1458,6 +1459,7 @@ fun MiniPlayerStrip(
     onDragOpenDelta: ((Float) -> Unit)? = null,
     onDragOpenEnd: ((shouldOpen: Boolean, velocityY: Float) -> Unit)? = null,
     positionMsProvider: () -> Long = { 0L },
+    positionFlow: StateFlow<Long>? = null,
     durationMs: Long = state.currentTrack?.durationMs ?: 0L,
     tempoPercent: Float = 100f,
     pitchSemitones: Float = 0f
@@ -1540,22 +1542,12 @@ fun MiniPlayerStrip(
             .navigationBarsPadding()
             .testTag("mini_player_bar")
     ) {
-        // Top slim progress line drawn purely in drawBehind (zero relayout/recomposition)
-        val trackBgColor = extras.trackBg
-        Spacer(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(2.5.dp)
-                .drawBehind {
-                    drawRect(color = trackBgColor)
-                    val frac = (positionMsProvider().toFloat() / safeDuration.toFloat()).coerceIn(0f, 1f)
-                    if (frac > 0f) {
-                        drawRect(
-                            color = primaryColor,
-                            size = Size(size.width * frac, size.height)
-                        )
-                    }
-                }
+        MiniPlayerProgressLine(
+            positionFlow = positionFlow,
+            positionMsProvider = positionMsProvider,
+            safeDuration = safeDuration,
+            trackBgColor = extras.trackBg,
+            primaryColor = primaryColor
         )
         Row(
             modifier = Modifier
@@ -1644,4 +1636,35 @@ fun MiniPlayerStrip(
             }
         }
     }
+}
+
+@Composable
+private fun MiniPlayerProgressLine(
+    positionFlow: StateFlow<Long>?,
+    positionMsProvider: () -> Long,
+    safeDuration: Long,
+    trackBgColor: Color,
+    primaryColor: Color
+) {
+    val pos = if (positionFlow != null) {
+        val st by positionFlow.collectAsStateWithLifecycle()
+        st
+    } else {
+        positionMsProvider()
+    }
+    Spacer(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(2.5.dp)
+            .drawBehind {
+                drawRect(color = trackBgColor)
+                val frac = (pos.toFloat() / safeDuration.toFloat()).coerceIn(0f, 1f)
+                if (frac > 0f) {
+                    drawRect(
+                        color = primaryColor,
+                        size = Size(size.width * frac, size.height)
+                    )
+                }
+            }
+    )
 }

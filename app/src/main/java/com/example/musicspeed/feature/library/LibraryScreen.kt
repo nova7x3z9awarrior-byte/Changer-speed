@@ -541,7 +541,7 @@ fun LibraryScreen(
                 } else {
                     HorizontalPager(
                         state = pagerState,
-                        beyondViewportPageCount = 1,
+                        beyondViewportPageCount = 0,
                         key = { LibraryTab.entries[it].name },
                         modifier = Modifier
                             .fillMaxSize()
@@ -792,7 +792,7 @@ fun LibraryScreen(
             )
         }
 
-        // Responsive 56dp left-edge hot-zone when drawer is closed (strictly below top bar & above mini-player).
+        // Responsive 22dp left-edge swipe zone when drawer is closed (strictly below top bar & above mini-player).
         // Keeping this mounted while isEdgeDragActive prevents pointerInput cancellation when drawerMotion.isVisible flips true mid-drag!
         if (!drawerMotion.isVisible || isEdgeDragActive) {
             Box(
@@ -802,9 +802,9 @@ fun LibraryScreen(
                     .navigationBarsPadding()
                     .padding(top = 62.dp, bottom = 72.dp)
                     .fillMaxHeight()
-                    .width(56.dp)
+                    .width(22.dp)
                     .pointerInput(Unit) {
-                        val touchSlop = (viewConfiguration.touchSlop * 0.40f).coerceAtLeast(5f)
+                        val touchSlop = (viewConfiguration.touchSlop * 0.35f).coerceAtLeast(4f)
                         val velocityTracker = VelocityTracker()
                         awaitEachGesture {
                             try {
@@ -826,12 +826,12 @@ fun LibraryScreen(
                                     if (!change.pressed) {
                                         val velX = velocityTracker.calculateVelocity().x
                                         if (locked) {
-                                            if (totalDx > 16f || drawerMotion.currentProgress() > 0.03f || velX > 85f) {
+                                            if (velX > 120f || drawerMotion.currentProgress() > 0.35f || totalDx > 40f) {
                                                 openDrawerSmoothly(velX.coerceAtLeast(450f))
                                             } else {
                                                 closeDrawerSmoothly(velX)
                                             }
-                                        } else if (totalDx > 16f && totalDx > abs(totalDy) * 1.1f) {
+                                        } else if (totalDx > 12f && (velX > 90f || totalDx > abs(totalDy) * 0.9f)) {
                                             openDrawerSmoothly(velX.coerceAtLeast(450f))
                                         }
                                         break
@@ -843,7 +843,7 @@ fun LibraryScreen(
 
                                     if (!locked) {
                                         if (abs(totalDx) > touchSlop || abs(totalDy) > touchSlop) {
-                                            if (totalDx > 0f && totalDx > abs(totalDy) * 1.1f) {
+                                            if (totalDx > 0f && totalDx > abs(totalDy) * 0.9f) {
                                                 locked = true
                                                 isEdgeDragActive = true
                                                 drawerSettleJob?.cancel()
@@ -882,10 +882,10 @@ fun LibraryScreen(
                 onDismiss = { closeDrawerSmoothly() },
                 onDragDelta = { dx -> drawerMotion.updateDragDelta(dx) },
                 onDragEnd = { velX ->
-                    if (velX < -220f || drawerMotion.currentProgress() < 0.84f) {
-                        closeDrawerSmoothly(velX)
+                    if (velX > 150f || (velX >= -150f && drawerMotion.currentProgress() > 0.40f)) {
+                        openDrawerSmoothly(velX.coerceAtLeast(450f))
                     } else {
-                        openDrawerSmoothly(velX)
+                        closeDrawerSmoothly(velX)
                     }
                 },
                 onDrawerWidthMeasured = { measuredW ->
@@ -1115,7 +1115,6 @@ private fun LibraryMiniPlayerSection(
     onDragPlayerOpenEnd: ((Boolean, Float) -> Unit)?
 ) {
     val miniPlayer by viewModel.miniPlayerState.collectAsStateWithLifecycle()
-    val positionState = viewModel.playerPositionMs.collectAsStateWithLifecycle()
     val dspPair by remember(viewModel) {
         viewModel.playerState
             .map { Triple(it.durationMs, it.dspState.tempoPercent, it.dspState.pitchSemitones) }
@@ -1152,7 +1151,7 @@ private fun LibraryMiniPlayerSection(
             onTogglePlay = viewModel.coordinator::togglePlayPause,
             onDragOpenDelta = onDragPlayerOpenDelta,
             onDragOpenEnd = onDragPlayerOpenEnd,
-            positionMsProvider = { positionState.value },
+            positionFlow = viewModel.playerPositionMs,
             durationMs = dspPair.first,
             tempoPercent = dspPair.second,
             pitchSemitones = dspPair.third
